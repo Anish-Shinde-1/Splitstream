@@ -38,7 +38,7 @@ def run_scatter_pipeline(video_path: str = RAW_VIDEO, user_email: str = DEFAULT_
     """
     if not os.path.exists(video_path):
         alt_paths = [
-            os.path.abspath("./src/mapreduce_local/storage/raw/input.mp4"),
+            os.path.abspath("./.archive/mapreduce_local/storage/raw/input.mp4"),
             os.path.abspath("../no-tool/raw/input.mp4"),
         ]
         for alt in alt_paths:
