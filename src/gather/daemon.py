@@ -1,0 +1,142 @@
+"""
+SplitStream Autonomous Event-Driven Gather Daemon.
+Listens to Redis Pub/Sub events (job_events:*) for 100% completion,
+then automatically invokes stitching, HLS playlist creation, profiler calibration,
+and PostgreSQL single-batch rollup.
+"""
+
+import os
+import sys
+import json
+import time
+
+from src.core.config import REDIS_HOST, REDIS_PORT, DEFAULT_BUCKET
+from src.core.redis_state import get_redis_client, get_all_chunk_timings
+from src.core.database import complete_job_rollup, get_job_summary
+from src.gather.stitcher import stitch_all_renditions
+from src.gather.hls import build_and_upload_hls_package
+from src.gather.profiler import record_job_profile
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
+
+
+def reduce_job(job_id: str, bucket: str = DEFAULT_BUCKET) -> bool:
+    """
+    Executes the complete autonomous Reduce workflow for a finished job.
+    """
+    print(f"\n==================================================", flush=True)
+    print(f"   [GATHER-DAEMON] REDUCING JOB: {job_id}         ", flush=True)
+    print(f"==================================================", flush=True)
+    start_time = time.time()
+
+    local_final_dir = os.path.abspath(f"./storage/final/{job_id}")
+
+    # 1. Stitch all ABR MP4 renditions from S3 chunks
+    merged_count, segments_by_res = stitch_all_renditions(
+        job_id=job_id,
+        local_final_dir=local_final_dir,
+        bucket_name=bucket,
+    )
+
+    # 2. Generate RFC 8216 HLS Playlists
+    print(f"\n[GATHER-DAEMON] Generating Multi-Variant ABR HLS package...", flush=True)
+    hls_result = build_and_upload_hls_package(
+        job_id=job_id,
+        segments_by_res=segments_by_res,
+        chunk_sec=2.0,
+        local_output_dir=os.path.join(local_final_dir, "hls"),
+        bucket_name=bucket,
+    )
+    print(f" [OK] HLS Master Playlist -> {hls_result['master_url']}", flush=True)
+
+    total_processing_time = round(time.time() - start_time, 2)
+
+    # 3. Pull Redis Timings & Execute COVT Profiling
+    chunk_timings = get_all_chunk_timings(job_id)
+    summary = get_job_summary(job_id) or {}
+    meta_info = {
+        "recommended_chunk_sec": summary.get("recommended_chunk_sec", 2),
+        "codec": "h264",
+        "bits_per_pixel_frame": 0.08,
+        "resolution": summary.get("resolution", "1920x1080"),
+    }
+    try:
+        record_job_profile(job_id, meta_info, chunk_timings)
+    except Exception as prof_err:
+        print(f" [!] Notice: Profiler update error: {prof_err}", flush=True)
+
+    # 4. Single Batch Rollup to PostgreSQL
+    output_prefix = f"final/{job_id}/"
+    complete_job_rollup(
+        job_id=job_id,
+        total_processing_time=total_processing_time,
+        output_s3_prefix=output_prefix,
+        chunk_timings=chunk_timings,
+    )
+    print(f" [OK] Persisted final state & {len(chunk_timings)} chunk telemetry records to PostgreSQL.", flush=True)
+
+    # 5. Broadcast Completion Event via Redis
+    r = get_redis_client()
+    event_payload = json.dumps({
+        "event": "job_completed",
+        "job_id": job_id,
+        "processing_time": total_processing_time,
+        "hls_master_url": hls_result["master_url"],
+        "merged_renditions": merged_count,
+    })
+    r.publish(f"job_events:{job_id}", event_payload)
+
+    print(f"==================================================", flush=True)
+    print(f" [SUCCESS] JOB {job_id} FULLY REDUCED IN {total_processing_time}s", flush=True)
+    print(f"==================================================\n", flush=True)
+    return True
+
+
+def start_daemon():
+    """
+    Background event loop subscribing to Redis Pub/Sub channels for job completion.
+    """
+    print(f"==================================================", flush=True)
+    print(f"  SPLITSTREAM EVENT-DRIVEN GATHER DAEMON ONLINE   ", flush=True)
+    print(f"  Connecting to Redis at {REDIS_HOST}:{REDIS_PORT}...", flush=True)
+    print(f"==================================================", flush=True)
+
+    r = get_redis_client()
+    pubsub = r.pubsub()
+    pubsub.psubscribe("job_events:*")
+
+    print(f" [*] Subscribed to 'job_events:*'. Listening for 100% completion events...\n", flush=True)
+
+    for message in pubsub.listen():
+        if message["type"] != "pmessage":
+            continue
+
+        try:
+            payload = json.loads(message["data"])
+        except Exception:
+            continue
+
+        job_id = payload.get("job_id")
+        is_complete = payload.get("is_complete", False)
+        progress = payload.get("progress_percent", 0.0)
+
+        if not job_id:
+            continue
+
+        if is_complete or progress >= 100.0:
+            lock_key = f"gather_lock:{job_id}"
+            acquired = r.set(lock_key, "locked", nx=True, ex=600)
+            if acquired:
+                print(f"\n [EVENT] Received 100% completion event for job '{job_id}'! Triggering Gather...", flush=True)
+                try:
+                    reduce_job(job_id)
+                except Exception as err:
+                    print(f" [!] Error during reduce of {job_id}: {err}", flush=True)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] != "--daemon":
+        reduce_job(sys.argv[1])
+    else:
+        start_daemon()

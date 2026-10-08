@@ -1,0 +1,161 @@
+"""
+SplitStream Scatter Service Orchestrator (Map Phase).
+
+Coordinates:
+1. Feature Extraction via FFprobe
+2. ML Decision Engine workload evaluation & SLA routing
+3. Initial state persistence to PostgreSQL
+4. In-Memory Redis atomic tracking initialization
+5. Keyframe GOP slicing in ephemeral scratch space
+6. S3 chunk upload & RabbitMQ task dispatching
+"""
+
+import os
+import sys
+import time
+import tempfile
+
+from src.core.config import DEFAULT_BUCKET, PREMIUM_QUEUE, FREE_QUEUE, PREMIUM_ROUTING_KEY, FREE_ROUTING_KEY
+from src.core.storage import ensure_bucket_exists, upload_file, generate_job_id
+from src.core.database import get_user_by_email, create_job, log_metadata
+from src.core.redis_state import init_job
+from src.intelligence.extractor import extract_video_metadata
+from src.intelligence.classifier import DecisionEngine
+from src.scatter.slicer import slice_video
+from src.scatter.dispatcher import upload_chunks_to_s3, dispatch_transcode_tasks
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
+
+RAW_VIDEO = os.path.abspath("./storage/raw/input.mp4")
+DEFAULT_USER_EMAIL = os.getenv("USER_EMAIL", "alice@example.com")
+
+
+def run_scatter_pipeline(video_path: str = RAW_VIDEO, user_email: str = DEFAULT_USER_EMAIL, bucket_name: str = DEFAULT_BUCKET) -> str:
+    """
+    Executes the end-to-end Map (Scatter) phase pipeline.
+    Returns the generated job_id.
+    """
+    if not os.path.exists(video_path):
+        alt_paths = [
+            os.path.abspath("./src/mapreduce_local/storage/raw/input.mp4"),
+            os.path.abspath("../no-tool/raw/input.mp4"),
+        ]
+        for alt in alt_paths:
+            if os.path.exists(alt):
+                video_path = alt
+                break
+        if not os.path.exists(video_path):
+            raise FileNotFoundError(f"Video file not found at '{video_path}'")
+
+    print("==================================================")
+    print("      SPLITSTREAM INTELLIGENT SCATTER SERVICE     ")
+    print("==================================================")
+    print(f" [*] Input Video:  {video_path}")
+    print(f" [*] User Account: {user_email}")
+
+    # 1. Ensure S3 Bucket & Generate Unique Job ID
+    ensure_bucket_exists(bucket_name)
+    job_id = generate_job_id()
+    print(f" [*] Job ID:       {job_id}")
+    print(f" [*] S3 Bucket:    {bucket_name}")
+
+    # 2. Extract Video Features via FFprobe
+    print("\n[Step 1/5] Extracting video metadata and BPPF density...")
+    start_ext = time.time()
+    metadata = extract_video_metadata(video_path)
+    ext_duration = round(time.time() - start_ext, 2)
+    print(f" [OK] Extracted in {ext_duration}s:")
+    print(f"      - Resolution: {metadata['resolution']} ({metadata['width']}x{metadata['height']})")
+    print(f"      - FPS:        {metadata['fps']}")
+    print(f"      - Duration:   {metadata['duration']}s")
+    print(f"      - Bitrate:    {metadata['bitrate_kbps']:.1f} kbps")
+    print(f"      - BPPF:       {metadata['bits_per_pixel_frame']:.5f}")
+
+    # 3. Query User SLA & Run ML Decision Engine
+    print("\n[Step 2/5] Evaluating workload via Random Forest Decision Engine...")
+    user_record = get_user_by_email(user_email)
+    sla_tier = user_record.get("subscription_tier", "free")
+    print(f" [*] SLA Subscription Tier: {sla_tier.upper()}")
+
+    engine = DecisionEngine()
+    decision = engine.evaluate_video(metadata, user_tier=sla_tier)
+
+    print(" [OK] Decision Engine Policy:")
+    print(f"      - Processing Mode:       {decision['processing_mode']} (Confidence: {decision['mode_confidence']*100:.1f}%)")
+    print(f"      - Recommended Chunk Sec: {decision['recommended_chunk_sec']}s")
+    print(f"      - Workload Compute Score:{decision['compute_score']} / 10.0")
+    print(f"      - Target Workload Queue: {decision['target_queue']}")
+
+    chunk_sec = decision["recommended_chunk_sec"]
+    processing_mode = decision["processing_mode"]
+    compute_score = decision["compute_score"]
+    target_queue = decision.get("target_queue", PREMIUM_QUEUE if sla_tier == "premium" else FREE_QUEUE)
+    routing_key = decision.get("routing_key", PREMIUM_ROUTING_KEY if sla_tier == "premium" else FREE_ROUTING_KEY)
+
+    # 4. Upload Original Video to S3 & Persist Metadata to PostgreSQL
+    print("\n[Step 3/5] Persisting initial job & metadata to PostgreSQL...")
+    original_s3_key = f"raw/{job_id}/original_{os.path.basename(video_path)}"
+    upload_file(video_path, original_s3_key, bucket_name=bucket_name)
+
+    create_job(
+        job_id=job_id,
+        user_email=user_email,
+        processing_mode=processing_mode,
+        sla_tier=sla_tier,
+        original_s3_key=original_s3_key,
+    )
+    log_metadata(
+        job_id=job_id,
+        metadata=metadata,
+        compute_score=compute_score,
+        recommended_chunk_sec=chunk_sec,
+    )
+    print(f" [OK] Logged Job '{job_id}' and feature vector to PostgreSQL.")
+
+    # 5. Dynamic Slicing & Task Dispatch
+    print(f"\n[Step 4/5] Dynamically slicing video into {chunk_sec}-second GOP chunks...")
+    start_split = time.time()
+
+    with tempfile.TemporaryDirectory() as tmp_chunks_dir:
+        chunk_files = slice_video(video_path, chunk_sec, tmp_chunks_dir)
+        split_duration = round(time.time() - start_split, 2)
+        total_chunks = len(chunk_files)
+        print(f" [OK] Sliced into {total_chunks} micro-chunks in {split_duration}s.")
+
+        # Initialize In-Memory Redis Atomic Tracker
+        init_job(job_id=job_id, total_chunks=total_chunks, recommended_chunk_sec=chunk_sec)
+        print(f" [OK] Initialized Redis atomic progress hash for job '{job_id}'.")
+
+        # Upload raw chunks to S3
+        print(f"\n[Step 5/5] Uploading {total_chunks} micro-chunks to S3 & enqueuing tasks...")
+        upload_chunks_to_s3(chunk_files, tmp_chunks_dir, job_id, bucket_name=bucket_name)
+
+        # Dispatch Tasks via RabbitMQ Dual-Tier Exchange
+        dispatch_transcode_tasks(
+            job_id=job_id,
+            chunk_files=chunk_files,
+            total_chunks=total_chunks,
+            sla_tier=sla_tier,
+            routing_key=routing_key,
+            bucket_name=bucket_name,
+        )
+
+    print("\n==================================================")
+    print(f" [SUCCESS] Scatter Complete for Job: {job_id}")
+    print(f" [*] Routing Key: {routing_key} (Queue: {target_queue})")
+    print(f" [*] Dispatched {total_chunks} tasks to queue '{target_queue}'.")
+    print(f" [*] Automated Gather Daemon will reduce job upon completion, or run:")
+    print(f"       python -m src.gather.cli {job_id}")
+    print("==================================================")
+    return job_id
+
+
+def main():
+    video_path = sys.argv[1] if len(sys.argv) > 1 else RAW_VIDEO
+    user_email = os.getenv("USER_EMAIL", DEFAULT_USER_EMAIL)
+    return run_scatter_pipeline(video_path=video_path, user_email=user_email)
+
+
+if __name__ == "__main__":
+    main()

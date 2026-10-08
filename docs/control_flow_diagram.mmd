@@ -1,0 +1,78 @@
+flowchart TD
+    subgraph P1 ["Phase 1: Ingestion & Feature Extraction (Sequential)"]
+        A1["run_splitter.py -> splitter.py: run_scatter_pipeline()"]
+        A1 --> A2["storage.py: ensure_bucket_exists() & generate_job_id()"]
+        A2 --> A3["extractor.py: extract_video_metadata() (FFprobe non-interactive)"]
+        A3 --> A4["Compute Spatial-Temporal BPPF = bitrate / (width * height * fps)"]
+    end
+
+    subgraph P2 ["Phase 2: Decision Engine & Dynamic Slicing (Sequential)"]
+        A4 --> B1["database.py: get_user_by_email() (SLA Entitlement Lookup)"]
+        B1 --> B2["classifier.py: DecisionEngine.evaluate_video()"]
+        B2 --> B3{"Mode Decision"}
+        B3 -->|Duration <= 25s & Res <= 1080p| B3A["Monolithic Direct Mode\n(Slicing overhead exceeds encode)"]
+        B3 -->|High Res / 4K / Long Video| B3B["Micro-Chunk Scatter Selected"]
+        B3B --> B4["Predict GOP: 2s / 5s / 10s\nPredict Workload Score (1-10)\nAssign Queue: Premium vs Free"]
+        B4 --> B5["database.py: create_job() & log_metadata()"]
+        B5 --> B6["slicer.py: slice_video()\n(FFmpeg -f segment -c copy -reset_timestamps 1)"]
+        B6 --> B7["redis_state.py: init_job()\n(HSET job:job_id total_chunks, TTL=24h)"]
+    end
+
+    subgraph P3 ["Phase 3: S3 Staging & Task Dispatch (Sequential / Async)"]
+        B7 --> C1["dispatcher.py: upload_chunks_to_s3() -> s3://raw/job_id/"]
+        C1 --> C2["topology.py: setup_queue_topology() (Idempotent verify)"]
+        C2 --> C3["dispatcher.py: dispatch_transcode_tasks()\n(Persistent JSON payloads with SLA headers)"]
+        C3 --> C4{"RabbitMQ:\nvideo_transcode_exchange"}
+        C4 -->|transcode.premium| C5[("premium_queue")]
+        C4 -->|transcode.free| C6[("free_queue")]
+    end
+
+    subgraph P4 ["Phase 4: Predictive Remedial Provisioning (Async Loop)"]
+        D1["provisioner.py: evaluate_and_scale() (Runs every 5s)"]
+        C5 & C6 -.->|Poll Queue Depths Qt| D1
+        D1 --> D2["profiler.py: get_expected_chunk_duration()"]
+        D1 --> D3["Calculate Expected Latency:\nE[L] = Qt * avg_time / (N * (1 - P_preempt))"]
+        D3 --> D4{"Latency > 70% SLA\nor Preempt > 40%?"}
+        D4 -->|Yes| D5["provisioner.py: scale_containers()\n(Docker Compose Scale Up / Failover)"]
+        D4 -->|Idle 30s| D6["Consolidate to Baseline Replicas"]
+    end
+
+    subgraph P5 ["Phase 5: Distributed Parallel Transcoding (Parallel Execution)"]
+        C5 --> E1["worker.py (On-Demand Worker Pool)"]
+        C6 --> E2["worker.py (Spot Worker Pool)"]
+        
+        E2 --> F1{"chaos.py:\nTrigger Preemption?"}
+        F1 -->|Graceful Notice| F2["basic_nack(requeue=True) & sys.exit(143)"]
+        F1 -->|Hard Evaporation| F3["Sudden os._exit(137) (SIGKILL TCP Drop)"]
+        F2 & F3 -.->|RabbitMQ Instant Redelivery| C6
+        
+        F1 -->|Normal Execution| E3["Download raw chunk into ephemeral /tmp"]
+        E1 --> E3
+        E3 --> E4["transcoder.py: transcode_chunk_to_abr()"]
+        E4 --> E5["Render 5 Tiers: 1080p, 720p, 480p, 240p, 180p (.ts)"]
+        E5 --> E6["Upload .ts segments -> s3://processed/job_id/res/"]
+        E5 -.->|FFmpeg Crash / Corrupt| E_ERR["basic_nack(requeue=False) -> transcode_dlq"]
+    end
+
+    subgraph P6 ["Phase 6: Atomic Accounting & Live Event Bus (Async Sub-Millisecond)"]
+        E6 --> H1["redis_state.py: record_chunk_complete()"]
+        H1 --> H2["HINCRBY job:job_id completed_chunks 1\n(Sub-millisecond memory op, zero SQL disk locks)"]
+        H1 --> H3["HSET timing hash & PUBLISH job_events:job_id"]
+        H1 --> H4["worker.py: channel.basic_ack()"]
+    end
+
+    subgraph P7 ["Phase 7: Autonomous Reduce & HLS Assembly (Sequential / Async)"]
+        H3 -->|is_complete == true| I1["daemon.py: start_daemon() (listen)"]
+        I1 --> I2["Acquire Lock: SET gather_lock:job_id NX EX 600"]
+        I2 --> I3["daemon.py: reduce_job()"]
+        I3 --> I4["stitcher.py: stitch_all_renditions() (FFmpeg Concat MP4s)"]
+        I4 --> I5["Upload final MP4s -> s3://final/job_id/"]
+        
+        I3 --> J1["hls.py: build_and_upload_hls_package()"]
+        J1 --> J2["Generate index.m3u8 per tier & master.m3u8 playlist"]
+        J2 --> J3["Upload HLS package -> s3://hls/job_id/"]
+        
+        I3 --> K1["profiler.py: record_job_profile() (COVT EMA TTF calibration)"]
+        K1 --> K2["database.py: complete_job_rollup() (Single Batch execute_values)"]
+        K2 --> K3["PUBLISH job_events:job_id {event: job_completed}"]
+    end

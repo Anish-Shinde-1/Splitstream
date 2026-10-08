@@ -1,0 +1,75 @@
+flowchart TD
+    subgraph ClientLayer ["1. Ingestion & Client Trigger"]
+        Client([Client / Video Upload]) -->|1. Submit Video File| Ingest["run_splitter.py\n(Scatter Orchestrator)"]
+    end
+
+    subgraph IntelligencePlane ["2. Intelligent Feature & Decision Plane"]
+        Ingest -->|2. Run FFprobe| Extractor["extractor.py\n(Feature Extractor)"]
+        Extractor -->|3. Feature Vector: duration, res, fps, bitrate, BPPF| DecisionEngine["classifier.py\n(Random Forest Engine)"]
+        UserDB[(PostgreSQL:\nusers Table)] -.->|4. SLA Tier: Free / Premium| DecisionEngine
+        
+        DecisionEngine -->|5. Routing & Chunk Policy| DecisionOutput{Decision Engine Policy\nMode: Scatter vs Direct\nGOP: 2s / 5s / 10s\nTarget: Premium vs Free}
+    end
+
+    subgraph StateAndStorage ["3. Staging & Decoupled Storage"]
+        DecisionOutput -->|6. Log Job & Metadata| PGJob[(PostgreSQL:\nvideo_jobs & metadata)]
+        DecisionOutput -->|7. Initialize Atomic Hash| RedisInit[(Redis 7:\njob:job_id Hash)]
+        DecisionOutput -->|8. Segment Muxing| Slicer["slicer.py\n(FFmpeg GOP Slicer)"]
+        Slicer -->|9. Upload Micro-Chunks| S3Raw[(S3 Object Storage:\nraw/job_id/chunk_*.mp4)]
+    end
+
+    subgraph MessagingFabric ["4. Dual-Tier Messaging Fabric"]
+        DecisionOutput -->|10. Dispatch Tasks| Dispatcher["dispatcher.py\n(Task Dispatcher)"]
+        Dispatcher -->|11. Persistent JSON Message| Exchange{"RabbitMQ Direct Exchange\nvideo_transcode_exchange"}
+        
+        Exchange -->|routing_key: transcode.premium| PQ[("premium_queue\n(Dedicated On-Demand Pool)")]
+        Exchange -->|routing_key: transcode.free| FQ[("free_queue\n(Transient Spot Pool)")]
+        Exchange -.->|Reject / Poison Pill| DLX{"video_dlx"} --> DLQ[("transcode_dlq")]
+    end
+
+    subgraph AutoscalingEngine ["5. Predictive Remedial Autoscaler"]
+        Provisioner["provisioner.py\n(RemedialProvisioner)"]
+        FQ & PQ -.->|Queue Depths| Provisioner
+        Provisioner -->|Scale Container Replicas| SpotPool
+        Provisioner -.->|Emergency Failover Scale-Up| OnDemandPool
+    end
+
+    subgraph WorkerPools ["6. Distributed Transcoding Clusters"]
+        subgraph OnDemandPool ["Dedicated On-Demand Workers"]
+            W_OD1["worker-ondemand-1"]
+        end
+        subgraph SpotPool ["Transient Spot Workers (Chaos Enabled)"]
+            W_SP1["worker-spot-1"]
+        end
+        
+        PQ --> OnDemandPool
+        FQ --> SpotPool
+        
+        OnDemandPool & SpotPool -->|Download Chunk| S3Raw
+        OnDemandPool & SpotPool -->|FFmpeg 5-Tier ABR Transcode| EphemeralScratch["Ephemeral Scratch /tmp"]
+        EphemeralScratch -->|Upload .ts Segments| S3Proc[(S3 Object Storage:\nprocessed/job_id/res/*.ts)]
+        
+        SpotPool -.->|Eviction Trigger| PreemptNotice{"Simulated Preemption"}
+        PreemptNotice -->|Graceful basic_nack or Hard SIGKILL| FQ
+    end
+
+    subgraph StateBus ["7. Atomic Coordination & Event Bus"]
+        OnDemandPool & SpotPool -->|Atomic HINCRBY & Log Timing| RedisState[(Redis 7 In-Memory State)]
+        RedisState -->|Broadcast Progress Event| PubSub["Redis Pub/Sub:\njob_events:job_id"]
+    end
+
+    subgraph ReducePlane ["8. Autonomous Reduce & Streaming Packaging"]
+        PubSub -->|Event: is_complete == true| GatherDaemon["daemon.py\n(Autonomous Gather Daemon)"]
+        GatherDaemon -->|Acquire Lock: gather_lock:job_id| Stitcher["stitcher.py\n(FFmpeg Concat Assembler)"]
+        S3Proc -->|Download .ts Segments| Stitcher
+        Stitcher -->|Upload 5 Stitched MP4s| S3Final[(S3 Object Storage:\nfinal/job_id/*.mp4)]
+        
+        GatherDaemon -->|Generate Master & Variant Playlists| HLS["hls.py\n(RFC 8216 HLS Generator)"]
+        HLS -->|Upload HLS Package| S3HLS[(S3 Object Storage:\nhls/job_id/)]
+        
+        GatherDaemon -->|Calibrate Historical Profile| Profiler["profiler.py\n(COVT Resource Profiler)"]
+        Profiler -->|Update TTF Metrics| DBProfiles[(PostgreSQL:\ntranscode_profiles)]
+        
+        GatherDaemon -->|Single Batch Rollup Write| DBRollup[(PostgreSQL:\nvideo_jobs & chunks)]
+        GatherDaemon -->|Broadcast job_completed| PubSub
+    end

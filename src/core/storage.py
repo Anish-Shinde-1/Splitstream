@@ -1,0 +1,101 @@
+"""
+SplitStream S3 / SeaweedFS Object Storage Manager.
+Provides decoupled, stateless blob storage operations using boto3.
+"""
+
+import os
+import time
+import uuid
+import boto3
+from botocore.client import Config
+from botocore.exceptions import ClientError, EndpointConnectionError
+
+from src.core.config import (
+    S3_ENDPOINT,
+    AWS_ACCESS_KEY_ID,
+    AWS_SECRET_ACCESS_KEY,
+    AWS_REGION,
+    DEFAULT_BUCKET,
+)
+
+
+def generate_job_id() -> str:
+    """Generates a timestamped job ID with a UUID suffix to prevent concurrent collisions."""
+    timestamp = int(time.time())
+    unique_suffix = uuid.uuid4().hex[:8]
+    return f"job_{timestamp}_{unique_suffix}"
+
+
+def get_s3_client(endpoint_url=None):
+    """Creates a boto3 S3 client configured for SeaweedFS or AWS S3."""
+    endpoint = endpoint_url or S3_ENDPOINT
+    return boto3.client(
+        "s3",
+        endpoint_url=endpoint,
+        aws_access_key_id=os.getenv("AWS_ACCESS_KEY_ID", AWS_ACCESS_KEY_ID),
+        aws_secret_access_key=os.getenv("AWS_SECRET_ACCESS_KEY", AWS_SECRET_ACCESS_KEY),
+        region_name=os.getenv("AWS_REGION", AWS_REGION),
+        config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
+    )
+
+
+def ensure_bucket_exists(bucket_name=None, client=None, retries=8, delay=2) -> bool:
+    """Verifies that the target S3 bucket exists, or creates it if missing."""
+    bucket = bucket_name or os.getenv("S3_BUCKET", DEFAULT_BUCKET)
+    s3 = client or get_s3_client()
+
+    for attempt in range(1, retries + 1):
+        try:
+            s3.head_bucket(Bucket=bucket)
+            return True
+        except ClientError as e:
+            error_code = str(e.response.get("Error", {}).get("Code"))
+            if error_code in ["404", "NoSuchBucket"]:
+                try:
+                    s3.create_bucket(Bucket=bucket)
+                    print(f" [S3] Created bucket '{bucket}'.")
+                    return True
+                except Exception as create_err:
+                    print(f" [S3] Error creating bucket '{bucket}': {create_err}")
+            else:
+                try:
+                    s3.create_bucket(Bucket=bucket)
+                    print(f" [S3] Created bucket '{bucket}'.")
+                    return True
+                except Exception:
+                    pass
+        except EndpointConnectionError as conn_err:
+            print(f" [S3] Attempt {attempt}/{retries}: Storage connection waiting ({conn_err})...")
+
+        if attempt < retries:
+            time.sleep(delay)
+
+    raise RuntimeError(f"Failed to connect or ensure bucket '{bucket}' after {retries} retries.")
+
+
+def upload_file(local_path: str, s3_key: str, bucket_name=None, client=None):
+    """Uploads a local file to the specified S3 key."""
+    bucket = bucket_name or os.getenv("S3_BUCKET", DEFAULT_BUCKET)
+    s3 = client or get_s3_client()
+    s3.upload_file(local_path, bucket, s3_key)
+
+
+def download_file(s3_key: str, local_path: str, bucket_name=None, client=None):
+    """Downloads an S3 object to a local file path."""
+    bucket = bucket_name or os.getenv("S3_BUCKET", DEFAULT_BUCKET)
+    s3 = client or get_s3_client()
+    os.makedirs(os.path.dirname(local_path), exist_ok=True)
+    s3.download_file(bucket, s3_key, local_path)
+
+
+def list_objects(prefix: str = "", bucket_name=None, client=None) -> list:
+    """Lists object keys in the bucket matching the given prefix."""
+    bucket = bucket_name or os.getenv("S3_BUCKET", DEFAULT_BUCKET)
+    s3 = client or get_s3_client()
+    keys = []
+    paginator = s3.get_paginator("list_objects_v2")
+    for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
+        if "Contents" in page:
+            for item in page["Contents"]:
+                keys.append(item["Key"])
+    return keys

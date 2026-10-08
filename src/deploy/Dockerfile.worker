@@ -1,0 +1,17 @@
+FROM python:3.13-slim
+
+# Install FFmpeg for video processing
+RUN apt-get update && apt-get install -y ffmpeg && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY src/deploy/requirements-worker.txt .
+RUN pip install --no-cache-dir -r requirements-worker.txt
+
+ENV PYTHONPATH=/app
+
+# Copy modular packages required by the worker cluster
+COPY src /app/src
+
+# Entrypoint invokes the modular worker module
+CMD ["python", "-u", "-m", "src.worker.worker"]
