@@ -1,0 +1,66 @@
+# ===========================================================================
+# SplitStream Git Ignore Rules
+# ===========================================================================
+
+# 1. Large Media Files & Runtime Transcoding Artifacts (CRITICAL)
+# Prevents GitHub 100MB file limit rejection on raw video inputs (e.g., input.mp4 162MB)
+*.mp4
+*.ts
+*.mkv
+*.avi
+*.mov
+*.flv
+*.m3u8
+
+# Ignore local storage contents but keep directory structure
+storage/raw/*
+storage/chunks/*
+storage/processed/*
+storage/final/*
+!storage/raw/.gitkeep
+!storage/final/.gitkeep
+
+# Ignore legacy prototype storage artifacts
+src/mapreduce_local/storage/raw/*
+src/mapreduce_local/storage/chunks/*
+src/mapreduce_local/storage/processed/*
+src/mapreduce_local/storage/final/*
+.archive/mapreduce_local/storage/raw/*
+.archive/mapreduce_local/storage/chunks/*
+.archive/mapreduce_local/storage/processed/*
+.archive/mapreduce_local/storage/final/*
+
+# 2. Python Caches & Bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# 3. Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# 4. Docker & Database Runtime Data
+seaweedfs_data/
+redis_data/
+postgres_data/
+*.rdb
+*.aof
+
+# 5. OS & IDE Metadata
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# 6. Internal Engineering Plans & Working Milestone Reports
+plans/
+docs/Milestone_*.md
+

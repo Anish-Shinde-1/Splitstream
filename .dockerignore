@@ -1,0 +1,10 @@
+storage/
+src/mapreduce_local/storage/
+.git/
+__pycache__/
+*.pyc
+*.ts
+*.mp4
+*.m3u8
+.pytest_cache/
+.venv/
