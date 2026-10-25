@@ -65,6 +65,21 @@ def create_callback(redis_client):
         print(f"\n [{WORKER_NAME}] [*] [{job_id}] Chunk #{idx}/{total_chunks} received from '{method.routing_key}'! Transcoding...", flush=True)
         chunk_start_t = time.time()
 
+        if redis_client:
+            try:
+                redis_client.publish(
+                    f"job_events:{job_id}",
+                    json.dumps({
+                        "event": "chunk_started",
+                        "job_id": job_id,
+                        "chunk_index": idx,
+                        "total_chunks": total_chunks,
+                        "worker_id": WORKER_NAME,
+                    }),
+                )
+            except Exception:
+                pass
+
         # Ephemeral Isolation: Scratch space in container /tmp, auto-wiped on exit
         with tempfile.TemporaryDirectory() as tmpdir:
             local_input = os.path.join(tmpdir, "input.mp4")

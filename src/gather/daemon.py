@@ -46,6 +46,7 @@ def reduce_job(job_id: str, bucket: str = DEFAULT_BUCKET) -> bool:
         segments_by_res=segments_by_res,
         chunk_sec=2.0,
         local_output_dir=os.path.join(local_final_dir, "hls"),
+        local_final_dir=local_final_dir,
         bucket_name=bucket,
     )
     print(f" [OK] HLS Master Playlist -> {hls_result['master_url']}", flush=True)

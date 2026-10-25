@@ -21,8 +21,8 @@ SplitStream bridges **GOP-aligned video micro-chunking (MapReduce)** with **SLA-
   - `src/base`: RabbitMQ message queue, fair dispatch, and Dead Letter Queue (DLQ) experiments.
   - `src/containerized`: Dockerized Python worker with reconnect loop.
   - `src/mapreduce_local`: Core local MVP tying together RabbitMQ, containerized worker with FFmpeg, bind-mounted storage, 5-tier ABR chunking, and concatenation merger.
-- **End of August – Early September 2026 (Aug 31 – Sep 11):** Project specifications ([Project Spec.md](file:///c:/Users/Anish/Desktop/Splitstream/docs/Project%20Spec.md)), comprehensive literature review ([Paper Review.md](file:///c:/Users/Anish/Desktop/Splitstream/docs/Paper%20Review.md), [Research Papers.md](file:///c:/Users/Anish/Desktop/Splitstream/docs/Research%20Papers.md)), and the BE Semester 7 **Review 1 Presentation** ([Splitstream_Review-1.pptx](file:///c:/Users/Anish/Desktop/Splitstream/ppt/Splitstream_Review-1.pptx)).
-- **October 7, 2026 (Today):** Resuming the project. Updated architecture diagram finalized in [SplitStream System Design.png](file:///c:/Users/Anish/Desktop/Splitstream/docs/SplitStream%20System%20Design.png). The local MVP is functionally validated on synthetic media chunks, but needs to evolve into the complete decoupled, database-backed, dual-tier system outlined in the system design.
+- **End of August – Early September 2026 (Aug 31 – Sep 11):** Project specifications ([Project Spec.md](file:///c:/Users/Anish/Desktop/Splitstream/docs/guides/Project%20Spec.md)), comprehensive literature review ([Paper Review.md](file:///c:/Users/Anish/Desktop/Splitstream/docs/research/Paper%20Review.md), [Research Papers.md](file:///c:/Users/Anish/Desktop/Splitstream/docs/research/Research%20Papers.md)), and the BE Semester 7 **Review 1 Presentation** ([Splitstream_Review-1.pptx](file:///c:/Users/Anish/Desktop/Splitstream/ppt/Splitstream_Review-1.pptx)).
+- **October 7, 2026 (Today):** Resuming the project. Updated architecture diagram finalized in [SplitStream System Design.png](file:///c:/Users/Anish/Desktop/Splitstream/docs/architecture/SplitStream%20System%20Design.png). The local MVP is functionally validated on synthetic media chunks, but needs to evolve into the complete decoupled, database-backed, dual-tier system outlined in the system design.
 
 ---
 
@@ -44,7 +44,7 @@ The project is grounded in 9 research papers located in [`research papers/`](fil
 
 ## 3. End-State Architecture Blueprint
 
-Based on [Project Spec.md](file:///c:/Users/Anish/Desktop/Splitstream/docs/Project%20Spec.md), [Splitstream_Review-1.pptx](file:///c:/Users/Anish/Desktop/Splitstream/ppt/Splitstream_Review-1.pptx), and [SplitStream System Design.png](file:///c:/Users/Anish/Desktop/Splitstream/docs/SplitStream%20System%20Design.png), the target system comprises 7 modular subsystems:
+Based on [Project Spec.md](file:///c:/Users/Anish/Desktop/Splitstream/docs/guides/Project%20Spec.md), [Splitstream_Review-1.pptx](file:///c:/Users/Anish/Desktop/Splitstream/ppt/Splitstream_Review-1.pptx), and [SplitStream System Design.png](file:///c:/Users/Anish/Desktop/Splitstream/docs/architecture/SplitStream%20System%20Design.png), the target system comprises 7 modular subsystems:
 
 ```mermaid
 flowchart TD

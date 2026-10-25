@@ -16,7 +16,7 @@ import time
 import tempfile
 
 from src.core.config import DEFAULT_BUCKET, PREMIUM_QUEUE, FREE_QUEUE, PREMIUM_ROUTING_KEY, FREE_ROUTING_KEY
-from src.core.storage import ensure_bucket_exists, upload_file, generate_job_id
+from src.core.storage import ensure_bucket_exists, upload_file, download_file, generate_job_id
 from src.core.database import get_user_by_email, create_job, log_metadata
 from src.core.redis_state import init_job
 from src.intelligence.extractor import extract_video_metadata
@@ -31,36 +31,55 @@ RAW_VIDEO = os.path.abspath("./storage/raw/input.mp4")
 DEFAULT_USER_EMAIL = os.getenv("USER_EMAIL", "alice@example.com")
 
 
-def run_scatter_pipeline(video_path: str = RAW_VIDEO, user_email: str = DEFAULT_USER_EMAIL, bucket_name: str = DEFAULT_BUCKET) -> str:
+def run_scatter_pipeline(
+    video_path: str = None,
+    s3_key: str = None,
+    user_email: str = DEFAULT_USER_EMAIL,
+    bucket_name: str = DEFAULT_BUCKET,
+    job_id: str = None,
+    target_resolutions: list = None,
+    quality_preset: str = "balanced",
+    custom_chunk_sec: int = None,
+) -> str:
     """
     Executes the end-to-end Map (Scatter) phase pipeline.
+    Validates user SLA entitlements strictly from PostgreSQL.
+    Customizes target resolutions, CRF presets, and GOP chunk durations.
     Returns the generated job_id.
     """
-    if not os.path.exists(video_path):
-        alt_paths = [
-            os.path.abspath("./.archive/mapreduce_local/storage/raw/input.mp4"),
-            os.path.abspath("../no-tool/raw/input.mp4"),
-        ]
-        for alt in alt_paths:
-            if os.path.exists(alt):
-                video_path = alt
-                break
+    ensure_bucket_exists(bucket_name)
+
+    temp_s3_download = None
+    if s3_key and not video_path:
+        job_id = job_id or generate_job_id()
+        temp_dir = tempfile.mkdtemp(prefix="splitstream_s3_ingest_")
+        ext = os.path.splitext(s3_key)[1] or ".mp4"
+        temp_s3_download = os.path.join(temp_dir, f"source{ext}")
+        print(f" [*] Downloading source media from S3 key: '{s3_key}'...")
+        download_file(s3_key, temp_s3_download, bucket_name=bucket_name)
+        video_path = temp_s3_download
+        original_s3_key = s3_key
+    else:
+        video_path = video_path or RAW_VIDEO
         if not os.path.exists(video_path):
-            raise FileNotFoundError(f"Video file not found at '{video_path}'")
+            raise FileNotFoundError(f"Source video file not found at root storage '{video_path}'")
+        job_id = job_id or generate_job_id()
+        original_s3_key = f"raw/{job_id}/original_{os.path.basename(video_path)}"
+        # Upload Original Video to S3
+        upload_file(video_path, original_s3_key, bucket_name=bucket_name)
 
     print("==================================================")
     print("      SPLITSTREAM INTELLIGENT SCATTER SERVICE     ")
     print("==================================================")
-    print(f" [*] Input Video:  {video_path}")
-    print(f" [*] User Account: {user_email}")
+    print(f" [*] Input Video:       {video_path}")
+    print(f" [*] S3 Key:            {original_s3_key}")
+    print(f" [*] User Account:      {user_email}")
+    print(f" [*] Job ID:            {job_id}")
+    print(f" [*] S3 Bucket:         {bucket_name}")
+    print(f" [*] Target Renditions: {target_resolutions or 'All 5 ABR Tiers'}")
+    print(f" [*] Quality Preset:    {quality_preset}")
 
-    # 1. Ensure S3 Bucket & Generate Unique Job ID
-    ensure_bucket_exists(bucket_name)
-    job_id = generate_job_id()
-    print(f" [*] Job ID:       {job_id}")
-    print(f" [*] S3 Bucket:    {bucket_name}")
-
-    # 2. Extract Video Features via FFprobe
+    # 1. Extract Video Features via FFprobe
     print("\n[Step 1/5] Extracting video metadata and BPPF density...")
     start_ext = time.time()
     metadata = extract_video_metadata(video_path)
@@ -72,11 +91,13 @@ def run_scatter_pipeline(video_path: str = RAW_VIDEO, user_email: str = DEFAULT_
     print(f"      - Bitrate:    {metadata['bitrate_kbps']:.1f} kbps")
     print(f"      - BPPF:       {metadata['bits_per_pixel_frame']:.5f}")
 
-    # 3. Query User SLA & Run ML Decision Engine
-    print("\n[Step 2/5] Evaluating workload via Random Forest Decision Engine...")
+    # 2. Query User SLA strictly from PostgreSQL & Run ML Decision Engine
+    print("\n[Step 2/5] Validating user SLA subscription in PostgreSQL...")
     user_record = get_user_by_email(user_email)
-    sla_tier = user_record.get("subscription_tier", "free")
-    print(f" [*] SLA Subscription Tier: {sla_tier.upper()}")
+    if not user_record:
+        raise ValueError(f"User '{user_email}' not found in PostgreSQL. Please log in.")
+    sla_tier = str(user_record.get("subscription_tier", "free")).lower()
+    print(f" [*] PostgreSQL-Verified SLA Tier: {sla_tier.upper()}")
 
     engine = DecisionEngine()
     decision = engine.evaluate_video(metadata, user_tier=sla_tier)
@@ -87,17 +108,14 @@ def run_scatter_pipeline(video_path: str = RAW_VIDEO, user_email: str = DEFAULT_
     print(f"      - Workload Compute Score:{decision['compute_score']} / 10.0")
     print(f"      - Target Workload Queue: {decision['target_queue']}")
 
-    chunk_sec = decision["recommended_chunk_sec"]
+    chunk_sec = int(custom_chunk_sec) if custom_chunk_sec else decision["recommended_chunk_sec"]
     processing_mode = decision["processing_mode"]
     compute_score = decision["compute_score"]
     target_queue = decision.get("target_queue", PREMIUM_QUEUE if sla_tier == "premium" else FREE_QUEUE)
     routing_key = decision.get("routing_key", PREMIUM_ROUTING_KEY if sla_tier == "premium" else FREE_ROUTING_KEY)
 
-    # 4. Upload Original Video to S3 & Persist Metadata to PostgreSQL
+    # 3. Persist Metadata to PostgreSQL
     print("\n[Step 3/5] Persisting initial job & metadata to PostgreSQL...")
-    original_s3_key = f"raw/{job_id}/original_{os.path.basename(video_path)}"
-    upload_file(video_path, original_s3_key, bucket_name=bucket_name)
-
     create_job(
         job_id=job_id,
         user_email=user_email,
@@ -112,6 +130,7 @@ def run_scatter_pipeline(video_path: str = RAW_VIDEO, user_email: str = DEFAULT_
         recommended_chunk_sec=chunk_sec,
     )
     print(f" [OK] Logged Job '{job_id}' and feature vector to PostgreSQL.")
+
 
     # 5. Dynamic Slicing & Task Dispatch
     print(f"\n[Step 4/5] Dynamically slicing video into {chunk_sec}-second GOP chunks...")
@@ -139,6 +158,9 @@ def run_scatter_pipeline(video_path: str = RAW_VIDEO, user_email: str = DEFAULT_
             sla_tier=sla_tier,
             routing_key=routing_key,
             bucket_name=bucket_name,
+            target_resolutions=target_resolutions,
+            quality_preset=quality_preset,
+            source_height=metadata.get("height"),
         )
 
     print("\n==================================================")

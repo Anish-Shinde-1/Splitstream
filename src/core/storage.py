@@ -26,7 +26,7 @@ def generate_job_id() -> str:
     return f"job_{timestamp}_{unique_suffix}"
 
 
-def get_s3_client(endpoint_url=None):
+def get_s3_client(endpoint_url=None, connect_timeout=3, read_timeout=10):
     """Creates a boto3 S3 client configured for SeaweedFS or AWS S3."""
     endpoint = endpoint_url or S3_ENDPOINT
     return boto3.client(
@@ -35,8 +35,14 @@ def get_s3_client(endpoint_url=None):
         aws_access_key_id=os.getenv("AWS_ACCESS_KEY_ID", AWS_ACCESS_KEY_ID),
         aws_secret_access_key=os.getenv("AWS_SECRET_ACCESS_KEY", AWS_SECRET_ACCESS_KEY),
         region_name=os.getenv("AWS_REGION", AWS_REGION),
-        config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
+        config=Config(
+            signature_version="s3v4",
+            s3={"addressing_style": "path"},
+            connect_timeout=connect_timeout,
+            read_timeout=read_timeout,
+        ),
     )
+
 
 
 def ensure_bucket_exists(bucket_name=None, client=None, retries=8, delay=2) -> bool:
@@ -99,3 +105,53 @@ def list_objects(prefix: str = "", bucket_name=None, client=None) -> list:
             for item in page["Contents"]:
                 keys.append(item["Key"])
     return keys
+
+
+def object_exists(s3_key: str, bucket_name=None, client=None) -> bool:
+    """Checks whether an object exists in S3."""
+    bucket = bucket_name or os.getenv("S3_BUCKET", DEFAULT_BUCKET)
+    s3 = client or get_s3_client()
+    try:
+        s3.head_object(Bucket=bucket, Key=s3_key)
+        return True
+    except ClientError:
+        return False
+
+
+def generate_presigned_upload_url(s3_key: str, bucket_name=None, expires_in=3600, client=None) -> str:
+    """
+    Generates a pre-signed S3 PUT URL for direct browser uploads.
+    """
+    bucket = bucket_name or os.getenv("S3_BUCKET", DEFAULT_BUCKET)
+    s3 = client or get_s3_client()
+    url = s3.generate_presigned_url(
+        ClientMethod="put_object",
+        Params={"Bucket": bucket, "Key": s3_key},
+        ExpiresIn=expires_in,
+    )
+    return url
+
+
+def generate_presigned_download_url(s3_key: str, bucket_name=None, expires_in=3600, client=None) -> str:
+    """
+    Generates a pre-signed S3 GET URL for direct downloading or streaming.
+    """
+    bucket = bucket_name or os.getenv("S3_BUCKET", DEFAULT_BUCKET)
+    s3 = client or get_s3_client()
+    url = s3.generate_presigned_url(
+        ClientMethod="get_object",
+        Params={"Bucket": bucket, "Key": s3_key},
+        ExpiresIn=expires_in,
+    )
+    return url
+
+
+def get_object_bytes(s3_key: str, bucket_name=None, client=None) -> bytes:
+    """
+    Retrieves the raw bytes of an S3 object.
+    """
+    bucket = bucket_name or os.getenv("S3_BUCKET", DEFAULT_BUCKET)
+    s3 = client or get_s3_client()
+    response = s3.get_object(Bucket=bucket, Key=s3_key)
+    return response["Body"].read()
+

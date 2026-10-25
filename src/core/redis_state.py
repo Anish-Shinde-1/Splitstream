@@ -71,6 +71,7 @@ def record_chunk_complete(job_id: str, chunk_index: int, worker_id: str, duratio
 
     # 4. Broadcast live event via Redis Pub/Sub for WebSockets and Gather Daemon
     event_payload = json.dumps({
+        "event": "chunk_completed",
         "job_id": job_id,
         "chunk_index": chunk_index,
         "completed_chunks": completed_count,
@@ -78,6 +79,7 @@ def record_chunk_complete(job_id: str, chunk_index: int, worker_id: str, duratio
         "progress_percent": round((completed_count / total) * 100, 1) if total > 0 else 100,
         "worker_id": worker_id,
         "is_complete": is_complete,
+        "duration": round(duration, 2),
     })
     r.publish(f"job_events:{job_id}", event_payload)
 

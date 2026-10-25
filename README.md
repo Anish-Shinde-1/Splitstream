@@ -24,11 +24,11 @@ SplitStream is a distributed cloud media transcoding engine that pairs **GOP-ali
 ## 2. System Architecture & Topology
 
 ### 2.1. Target Architectural Design
-![SplitStream System Design](docs/SplitStream%20System%20Design.png)
+![SplitStream System Design](docs/architecture/SplitStream%20System%20Design.png)
 
 ### 2.2. Distributed Component Topology
 
-![Distributed Component Topology](docs/topology_diagram.png)
+![Distributed Component Topology](docs/architecture/topology_diagram.png)
 
 <details>
 <summary><b>View Mermaid Source Code</b></summary>
@@ -128,7 +128,7 @@ flowchart TD
 
 The following flowchart details the execution path, designating **Sequential**, **Parallel**, and **Async / Event-Driven** operations across the hot data path, cold control paths, and fault-tolerance branches:
 
-![End-to-End Control Flowchart](docs/control_flow_diagram.png)
+![End-to-End Control Flowchart](docs/architecture/control_flow_diagram.png)
 
 <details>
 <summary><b>View Mermaid Source Code</b></summary>

@@ -1,0 +1,625 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SplitStream — Intelligent Distributed Media Pipeline & Transcoding Grid</title>
+  <meta name="description"
+    content="Distributed video micro-chunking, MapReduce transcode coordination, and SLA-aware cloud infrastructure arbitrage with real-time WebSocket monitoring.">
+
+  <!-- Bold Modern Typography -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link
+    href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap"
+    rel="stylesheet">
+
+  <!-- Video.js HTML5 Player CSS (Vanilla CDN, No Framework) -->
+  <link href="https://vjs.zencdn.net/8.10.0/video-js.css" rel="stylesheet" />
+
+  <!-- Neobrutalist Minimalist Design System -->
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+
+<body>
+  <!-- Top Navigation Header -->
+  <header class="app-header">
+    <div class="header-left">
+      <div class="logo-container">
+        <div class="logo-mark">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="3"
+            stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="5 3 19 12 5 21 5 3" fill="#ffe600"></polygon>
+            <line x1="19" y1="5" x2="19" y2="19"></line>
+          </svg>
+        </div>
+        <div>
+          <h1 class="logo-title">SPLITSTREAM <span class="badge-tag">v2.0</span></h1>
+          <p class="logo-subtitle">Intelligent Cost-Aware Distributed Media Pipeline</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="header-right">
+      <!-- User Profile & PostgreSQL SLA Auth Chip -->
+      <button type="button" class="user-auth-pill" id="userAuthBtn" title="Click to Switch User / Verify PostgreSQL Tier">
+        <span class="user-avatar-icon">👤</span>
+        <div class="user-meta">
+          <span class="user-email-label" id="headerUserEmail">alice@example.com</span>
+          <span class="user-tier-badge badge-premium" id="headerUserTier">PREMIUM SLA</span>
+        </div>
+        <span class="auth-switch-arrow">▼</span>
+      </button>
+
+      <div id="clusterStatusPill" class="status-pill pill-connecting">
+        <span class="status-dot"></span>
+        <span id="clusterStatusText">Connecting to Gateway...</span>
+      </div>
+      <div id="activeJobIndicator" class="active-job-chip hidden">
+        <span class="pulse-ring"></span>
+        <span id="headerJobIdText">Job: None</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Grid Layout -->
+  <main class="app-layout">
+    <!-- LEFT COLUMN: Ingestion, MapReduce Grid & Video Player -->
+    <section class="main-column">
+
+      <!-- Ingestion & Upload Card -->
+      <div class="neo-card" id="uploadCard">
+        <div class="card-header">
+          <div class="header-title-group">
+            <span class="section-icon icon-upload">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="17 8 12 3 7 8"></polyline>
+                <line x1="12" y1="3" x2="12" y2="15"></line>
+              </svg>
+            </span>
+            <div>
+              <h2 class="card-title">Media Ingestion Gateway</h2>
+              <p class="card-subtitle">Upload source video to SeaweedFS S3 or launch instant 4K benchmark</p>
+            </div>
+          </div>
+
+          <div class="sla-selector" id="slaSelector">
+            <button type="button" class="sla-btn" data-sla="free" id="slaFreeBtn">
+              <span class="sla-dot free-dot"></span>
+              Spot Pool (~70% Arbitrage)
+            </button>
+            <button type="button" class="sla-btn active" data-sla="premium" id="slaPremiumBtn">
+              <span class="sla-dot premium-dot"></span>
+              On-Demand SLA (Zero Eviction)
+            </button>
+          </div>
+        </div>
+
+        <div class="upload-tabs">
+          <button class="tab-btn active" id="tabUploadBtn" data-tab="uploadTab">Upload Media File</button>
+          <button class="tab-btn" id="tabSampleBtn" data-tab="sampleTab">4K Benchmark Asset</button>
+          <button class="tab-btn" id="tabS3Btn" data-tab="s3Tab">Direct S3 Object Key</button>
+        </div>
+
+        <!-- Tab 1: File Upload -->
+        <div class="tab-pane active" id="uploadTab">
+          <div class="dropzone" id="dropzone">
+            <input type="file" id="videoFileInput" accept="video/mp4,video/quicktime,video/mkv,video/webm"
+              class="file-input-hidden">
+            <div class="dropzone-content">
+              <div class="upload-icon-circle">
+                <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                  <polyline points="17 8 12 3 7 8"></polyline>
+                  <line x1="12" y1="3" x2="12" y2="15"></line>
+                </svg>
+              </div>
+              <p class="dropzone-primary">Drag & drop raw MP4 or <span class="highlight-link">browse local filesystem</span></p>
+              <p class="dropzone-secondary">Direct streaming to SeaweedFS S3 (<code>raw/{job_id}/...</code>)</p>
+              <div id="selectedFileInfo" class="selected-file-info hidden">
+                <span id="fileNameLabel">input.mp4</span>
+                <span id="fileSizeLabel">162.3 MB</span>
+              </div>
+            </div>
+          </div>
+          <div id="uploadProgressBarContainer" class="progress-bar-container hidden">
+            <div class="progress-label-row">
+              <span id="uploadProgressLabel">Uploading to SeaweedFS S3...</span>
+              <span id="uploadProgressPercent">0%</span>
+            </div>
+            <div class="progress-track">
+              <div id="uploadProgressBar" class="progress-fill" style="width: 0%;"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 2: Sample 4K Benchmark -->
+        <div class="tab-pane" id="sampleTab">
+          <div class="sample-benchmark-box">
+            <div class="sample-icon-badge">4K UHD</div>
+            <div class="sample-details">
+              <h4>Standard Evaluation Asset: <code>storage/raw/input.mp4</code></h4>
+              <p>Resolution: <strong>3840×2160</strong> (4K UHD) | Duration: <strong>82.52s</strong> | Framerate:
+                <strong>24.0 fps</strong> | Bitrate: <strong>15.7 Mbps</strong> | BPPF: <strong>0.0789</strong>
+              </p>
+              <p class="sample-note">Automatically deconstructs into 42 micro-chunks, dispatches across worker clusters,
+                and renders multi-bitrate ABR HLS manifests.</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 3: Existing S3 Key -->
+        <div class="tab-pane" id="s3Tab">
+          <div class="s3-input-group">
+            <label for="s3KeyInput" class="s3-input-label">S3 Object Key in bucket <code>splitstream</code>:</label>
+            <div class="s3-input-row">
+              <input type="text" id="s3KeyInput" class="s3-text-input"
+                placeholder="raw/job_1791407859_198ed0d9/original_input.mp4" value="storage/raw/input.mp4">
+              <button type="button" class="neo-btn-sm" id="btnProbeS3Key">
+                <span>🔍 Inspect & Probe</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Media Probing Analysis & AI Strategy Recommendation Card -->
+        <div class="media-probe-panel" id="mediaProbePanel">
+          <div class="probe-header">
+            <div class="probe-title-group">
+              <span class="probe-icon">🔍</span>
+              <div>
+                <h4 class="probe-title">Media Probing Analysis & Machine Learning Strategy</h4>
+                <p class="probe-subtitle" id="probeSourceLabel">Active media: <code>storage/raw/input.mp4</code></p>
+              </div>
+            </div>
+            <button type="button" class="neo-btn-sm" id="btnApplyAiRecommendations" title="Reset all controls back to AI recommended profile">
+              <span>✨ Reset to AI Recommendations</span>
+            </button>
+          </div>
+
+          <!-- Probed Stream Metrics Badges -->
+          <div class="probe-stats-grid" id="probeStatsGrid">
+            <div class="probe-stat-chip">
+              <span class="chip-label">RESOLUTION</span>
+              <span class="chip-val font-mono" id="probeValRes">3840×2160</span>
+            </div>
+            <div class="probe-stat-chip">
+              <span class="chip-label">DURATION</span>
+              <span class="chip-val font-mono" id="probeValDuration">82.5s</span>
+            </div>
+            <div class="probe-stat-chip">
+              <span class="chip-label">FRAMERATE</span>
+              <span class="chip-val font-mono" id="probeValFps">24.0 fps</span>
+            </div>
+            <div class="probe-stat-chip">
+              <span class="chip-label">BITRATE</span>
+              <span class="chip-val font-mono" id="probeValBitrate">15.7 Mbps</span>
+            </div>
+            <div class="probe-stat-chip">
+              <span class="chip-label">CODEC</span>
+              <span class="chip-val font-mono" id="probeValCodec">H.264</span>
+            </div>
+            <div class="probe-stat-chip">
+              <span class="chip-label">BPPF DENSITY</span>
+              <span class="chip-val font-mono" id="probeValBppf">0.0789</span>
+            </div>
+          </div>
+
+          <!-- AI Strategy Recommendation Banner -->
+          <div class="ai-strategy-card" id="aiStrategyCard">
+            <div class="strategy-badge-row">
+              <span class="strategy-badge badge-mode" id="badgeRecommendedMode">SCATTER MODE (MAPREDUCE)</span>
+              <span class="strategy-badge badge-score" id="badgeComputeScore">Workload Intensity: 4.8 / 10</span>
+              <span class="strategy-badge badge-chunk" id="badgeRecommendedGop">Recommended: 2s GOP Chunks</span>
+              <span class="strategy-badge badge-quality" id="badgeRecommendedQuality">Balanced CRF 21-30</span>
+            </div>
+            <p class="strategy-rationale" id="strategyRationaleText">
+              Source resolution 3840x2160 exceeds single-worker threshold. ML Random Forest classifier recommends 2s micro-chunk scatter across distributed workers for optimal SLA turnaround.
+            </p>
+            <div class="upscaling-warning hidden" id="upscalingNotice">
+              <span class="warning-icon">⛔</span>
+              <span id="upscalingNoticeText">Input resolution restricts target ladder. Upscaling higher than source geometry is structurally prohibited.</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Workload Customization & Requirements Specification -->
+        <div class="workload-customization-panel">
+          <div class="customization-header">
+            <span class="custom-icon">⚙</span>
+            <div>
+              <h4 class="custom-title">User Requirements & Customization Freedom</h4>
+              <p class="custom-subtitle">Fine-tune target renditions, encoding quality, or GOP duration (Pre-filled by AI)</p>
+            </div>
+          </div>
+
+          <div class="custom-grid">
+            <!-- 1. Target Resolutions -->
+            <div class="custom-control-group">
+              <div class="control-label-row">
+                <span class="control-label">Target ABR Ladder (Upscaling Prohibited):</span>
+                <div class="preset-links">
+                  <button type="button" class="link-action" id="btnPresetAllRes">All Eligible</button>
+                  <button type="button" class="link-action" id="btnPresetHdRes">HD Only</button>
+                  <button type="button" class="link-action" id="btnPresetMobileRes">Mobile</button>
+                </div>
+              </div>
+              <div class="checkbox-pills-row" id="resolutionPillsGroup">
+                <label class="pill-check-label active" data-res="1080p">
+                  <input type="checkbox" name="targetRes" value="1080p" checked>
+                  <span>1080p FHD</span>
+                  <span class="pill-lock-tag hidden">LOCKED</span>
+                </label>
+                <label class="pill-check-label active" data-res="720p">
+                  <input type="checkbox" name="targetRes" value="720p" checked>
+                  <span>720p HD</span>
+                  <span class="pill-lock-tag hidden">LOCKED</span>
+                </label>
+                <label class="pill-check-label active" data-res="480p">
+                  <input type="checkbox" name="targetRes" value="480p" checked>
+                  <span>480p SD</span>
+                  <span class="pill-lock-tag hidden">LOCKED</span>
+                </label>
+                <label class="pill-check-label active" data-res="240p">
+                  <input type="checkbox" name="targetRes" value="240p" checked>
+                  <span>240p Low</span>
+                  <span class="pill-lock-tag hidden">LOCKED</span>
+                </label>
+                <label class="pill-check-label active" data-res="180p">
+                  <input type="checkbox" name="targetRes" value="180p" checked>
+                  <span>180p Tiny</span>
+                  <span class="pill-lock-tag hidden">LOCKED</span>
+                </label>
+              </div>
+            </div>
+
+            <!-- 2. Quality Preset & Chunk Duration -->
+            <div class="custom-sub-grid">
+              <div class="custom-control-group">
+                <label class="control-label" for="qualityPresetSelect">Encoding Quality Preset:</label>
+                <select id="qualityPresetSelect" class="neo-select">
+                  <option value="balanced" selected>Balanced (Standard CRF 21-30)</option>
+                  <option value="high">High Quality (Low CRF 18-27, Preserves Motion Detail)</option>
+                  <option value="compact">Compact / Fast (High CRF 25-34, Lower Bandwidth)</option>
+                </select>
+              </div>
+
+              <div class="custom-control-group">
+                <label class="control-label" for="chunkDurationSelect">GOP Slicing Duration:</label>
+                <select id="chunkDurationSelect" class="neo-select">
+                  <option value="" selected>Auto (ML Decision Engine Optimization)</option>
+                  <option value="2">2s Chunks (Maximum Parallelism)</option>
+                  <option value="4">4s Chunks (Balanced MapReduce Overhead)</option>
+                  <option value="6">6s Chunks (Standard HLS VOD)</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        </div>
+
+
+        <!-- Action Row -->
+        <div class="card-footer-action">
+          <button type="button" id="startTranscodeBtn" class="primary-action-btn">
+            <span class="btn-icon">⚡</span>
+            <span>Launch Intelligent Transcode Pipeline</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Live Job Execution Header -->
+      <div class="neo-card hidden" id="jobOverviewCard">
+        <div class="job-meta-grid">
+          <div class="job-meta-item">
+            <span class="meta-label">JOB IDENTIFIER</span>
+            <span class="meta-value font-mono" id="dispJobId">—</span>
+          </div>
+          <div class="job-meta-item">
+            <span class="meta-label">SLA QUEUE TIER</span>
+            <span class="meta-value" id="dispSlaTier"><span class="badge-sla badge-premium">PREMIUM</span></span>
+          </div>
+          <div class="job-meta-item">
+            <span class="meta-label">PROCESSING MODE</span>
+            <span class="meta-value" id="dispProcessingMode">Micro-Chunk Scatter</span>
+          </div>
+          <div class="job-meta-item">
+            <span class="meta-label">GOP CHUNK SIZE</span>
+            <span class="meta-value" id="dispChunkSec">2s chunks</span>
+          </div>
+          <div class="job-meta-item">
+            <span class="meta-label">PROGRESS</span>
+            <span class="meta-value" id="dispProgressPct">0%</span>
+          </div>
+        </div>
+
+        <div class="job-progress-container">
+          <div class="progress-label-row">
+            <span id="jobStatusText">Dispatching tasks to RabbitMQ...</span>
+            <span id="jobChunksText">0 / 0 chunks completed</span>
+          </div>
+          <div class="progress-track main-track">
+            <div id="jobProgressBar" class="progress-fill gradient-fill" style="width: 0%;"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Live MapReduce Chunk Matrix Grid -->
+      <div class="neo-card" id="mapReduceCard">
+        <div class="card-header">
+          <div class="header-title-group">
+            <span class="section-icon icon-grid">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                <rect x="3" y="3" width="7" height="7"></rect>
+                <rect x="14" y="3" width="7" height="7"></rect>
+                <rect x="14" y="14" width="7" height="7"></rect>
+                <rect x="3" y="14" width="7" height="7"></rect>
+              </svg>
+            </span>
+            <div>
+              <h2 class="card-title">Live MapReduce Visual Grid</h2>
+              <p class="card-subtitle">Real-time state tracking across distributed worker containers</p>
+            </div>
+          </div>
+
+          <!-- Legend -->
+          <div class="grid-legend">
+            <div class="legend-item"><span class="legend-box box-queued"></span> Queued</div>
+            <div class="legend-item"><span class="legend-box box-encoding"></span> In-Flight</div>
+            <div class="legend-item"><span class="legend-box box-preempted"></span> Evicted/Requeued</div>
+            <div class="legend-item"><span class="legend-box box-complete"></span> S3 Done</div>
+          </div>
+        </div>
+
+        <!-- Chunk Matrix Tiles Container -->
+        <div id="chunkMatrixContainer" class="chunk-matrix-grid">
+          <div class="empty-state-card" id="gridEmptyState">
+            <div class="empty-icon">🎬</div>
+            <p>No active transcoding workload. Upload a video or trigger the 4K benchmark to observe real-time parallel
+              MapReduce slicing and worker execution.</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Embedded Video.js Adaptive Bitrate Player (Revealed on Completion) -->
+      <div class="neo-card hidden" id="playerCard">
+        <div class="card-header">
+          <div class="header-title-group">
+            <span class="section-icon icon-play">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                <circle cx="12" cy="12" r="10"></circle>
+                <polygon points="10 8 16 12 10 16 10 8"></polygon>
+              </svg>
+            </span>
+            <div>
+              <h2 class="card-title">Adaptive Bitrate (ABR) HLS Stream Deliverables</h2>
+              <p class="card-subtitle">RFC 8216 multi-variant playlist streaming directly from SeaweedFS S3</p>
+            </div>
+          </div>
+          <span class="badge-success">100% ASSEMBLED</span>
+        </div>
+
+        <!-- Stream Source Switcher Toolbar -->
+        <div class="player-toolbar">
+          <div class="stream-source-group" id="streamSourceGroup">
+            <span class="source-group-label">PREVIEW STREAM:</span>
+            <button type="button" class="stream-source-btn active" id="btnStreamHls" data-source="hls">
+              <span class="source-indicator-dot"></span> ABR HLS (Auto Adaptive)
+            </button>
+            <button type="button" class="stream-source-btn" data-source="mp4" data-res="1080p">1080p MP4</button>
+            <button type="button" class="stream-source-btn" data-source="mp4" data-res="720p">720p MP4</button>
+            <button type="button" class="stream-source-btn" data-source="mp4" data-res="480p">480p MP4</button>
+            <button type="button" class="stream-source-btn" data-source="mp4" data-res="240p">240p MP4</button>
+            <button type="button" class="stream-source-btn" data-source="mp4" data-res="180p">180p MP4</button>
+          </div>
+        </div>
+
+        <div class="player-wrapper">
+          <video-js id="splitstreamPlayer" class="vjs-default-skin vjs-big-play-centered vjs-16-9" controls
+            preload="auto">
+            <p class="vjs-no-js">
+              To view this video please enable JavaScript, and consider upgrading to a web browser that supports HTML5
+              video.
+            </p>
+          </video-js>
+        </div>
+
+        <div class="download-section">
+          <h4 class="download-title">Stitched Monolithic MP4 Renditions:</h4>
+          <div class="download-btn-group" id="downloadRenditionGroup">
+            <!-- Dynamically populated rendition download buttons -->
+          </div>
+        </div>
+      </div>
+
+    </section>
+
+    <!-- RIGHT COLUMN: Telemetry Sidebar & Event Log -->
+    <aside class="sidebar-column">
+
+      <!-- Cluster Telemetry Card -->
+      <div class="neo-card telemetry-card">
+        <div class="card-header">
+          <div class="header-title-group">
+            <span class="section-icon icon-chart">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+              </svg>
+            </span>
+            <h3 class="card-title">Cluster Telemetry</h3>
+          </div>
+          <span class="telemetry-live-pill">LIVE 5s</span>
+        </div>
+
+        <div class="telemetry-metrics-list">
+
+          <!-- Metric 1: Worker Allocation -->
+          <div class="metric-row">
+            <div class="metric-info">
+              <div>
+                <span class="metric-label">Worker Capacity Allocation</span>
+                <span class="metric-expl">Active workers partitioned by execution tier</span>
+              </div>
+              <span class="metric-val" id="metricWorkerRatio">2 Spot · 2 On-Demand</span>
+            </div>
+            <div class="mini-bar-track">
+              <div class="mini-bar-fill fill-spot" id="metricSpotBar" style="width: 50%;"></div>
+            </div>
+          </div>
+
+          <!-- Metric 2: Estimated Drain Latency -->
+          <div class="metric-row">
+            <div class="metric-info">
+              <div>
+                <span class="metric-label">Queue Backlog Clearance Time</span>
+                <span class="metric-expl">Predictive M/M/c drain latency vs 180s SLA</span>
+              </div>
+              <span class="metric-val" id="metricDrainLatency">0.0s / 180s SLA</span>
+            </div>
+            <div class="mini-bar-track">
+              <div class="mini-bar-fill fill-drain" id="metricDrainBar" style="width: 0%;"></div>
+            </div>
+          </div>
+
+          <!-- Metric 3: Spot Preemption Rate -->
+          <div class="metric-row">
+            <div class="metric-info">
+              <div>
+                <span class="metric-label">Spot Eviction Probability</span>
+                <span class="metric-expl">Simulated node interruption (re-queued to RMQ)</span>
+              </div>
+              <span class="metric-val text-amber" id="metricPreemptRate">15.0% P(evict)</span>
+            </div>
+            <div class="mini-bar-track">
+              <div class="mini-bar-fill fill-amber" id="metricPreemptBar" style="width: 15%;"></div>
+            </div>
+          </div>
+
+          <!-- Metric 4: Cost Savings vs AWS On-Demand -->
+          <div class="metric-row highlight-metric">
+            <div class="metric-info">
+              <div>
+                <span class="metric-label">Infrastructure Cost Arbitrage</span>
+                <span class="metric-expl">Spot discount vs 100% On-Demand baseline</span>
+              </div>
+              <span class="metric-val text-emerald" id="metricCostSavings">50.0% SAVINGS</span>
+            </div>
+            <p class="metric-subtext">AWS c5.xlarge: $0.051/hr Spot vs $0.170/hr On-Demand</p>
+          </div>
+
+          <!-- Metric 5: Messaging & Storage Queues -->
+          <div class="queue-depths-container">
+            <div class="queue-header-label">RabbitMQ Broker Backlog Depths:</div>
+            <div class="queue-depths-grid">
+              <div class="queue-depth-box" title="Community Free Tier Queue (Consumed by Spot Workers)">
+                <span class="depth-number" id="depthFreeQueue">0</span>
+                <span class="depth-name">free_queue</span>
+                <span class="depth-desc">Spot Pool</span>
+              </div>
+              <div class="queue-depth-box" title="Enterprise Premium Tier Queue (Consumed by Dedicated On-Demand Workers)">
+                <span class="depth-number" id="depthPremQueue">0</span>
+                <span class="depth-name">premium_queue</span>
+                <span class="depth-desc">Dedicated</span>
+              </div>
+              <div class="queue-depth-box" title="Dead-Letter Queue (Failed or Re-Queued Preemptions)">
+                <span class="depth-number" id="depthDlq">0</span>
+                <span class="depth-name">transcode_dlq</span>
+                <span class="depth-desc">Quarantine</span>
+              </div>
+            </div>
+          </div>
+
+        </div>
+      </div>
+
+
+      <!-- Real-Time Event Log Card -->
+      <div class="neo-card log-card">
+        <div class="card-header">
+          <div class="header-title-group">
+            <span class="section-icon icon-terminal">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                <polyline points="4 17 10 11 4 5"></polyline>
+                <line x1="12" y1="19" x2="20" y2="19"></line>
+              </svg>
+            </span>
+            <h3 class="card-title">Live WebSocket Event Log</h3>
+          </div>
+          <button type="button" id="clearLogBtn" class="text-btn">CLEAR</button>
+        </div>
+
+        <div class="event-stream-container" id="eventStreamBox">
+          <div class="log-entry log-system">
+            <span class="log-time">00:00:00</span>
+            <span class="log-tag tag-sys">[SYS]</span>
+            <span class="log-msg">WebSocket client initialized. Waiting for pipeline jobs...</span>
+          </div>
+        </div>
+      </div>
+
+    </aside>
+  </main>
+
+  <!-- User Authentication & PostgreSQL SLA Tier Modal -->
+  <div class="neo-modal-backdrop hidden" id="loginModal">
+    <div class="neo-modal-card">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <span class="modal-icon">👤</span>
+          <div>
+            <h3 class="modal-title">PostgreSQL User Authentication</h3>
+            <p class="modal-subtitle">SLA subscription entitlements verified strictly against PostgreSQL database</p>
+          </div>
+        </div>
+        <button type="button" class="modal-close-btn" id="closeLoginModalBtn">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="auth-section-title">Select Preset Test Account:</div>
+        <div class="quick-user-grid">
+          <button type="button" class="quick-user-card active" data-email="alice@example.com" data-tier="premium" id="quickUserAlice">
+            <div class="quick-user-top">
+              <span class="quick-user-name">Alice (Enterprise Plan)</span>
+              <span class="tier-pill pill-premium">PREMIUM SLA</span>
+            </div>
+            <div class="quick-user-email">alice@example.com</div>
+            <div class="quick-user-desc">Dedicated On-Demand Worker Fleet (Zero Preemption, Priority Queue)</div>
+          </button>
+
+          <button type="button" class="quick-user-card" data-email="bob@example.com" data-tier="free" id="quickUserBob">
+            <div class="quick-user-top">
+              <span class="quick-user-name">Bob (Community Plan)</span>
+              <span class="tier-pill pill-free">FREE TIER</span>
+            </div>
+            <div class="quick-user-email">bob@example.com</div>
+            <div class="quick-user-desc">Transient Spot Worker Pool (~70% Arbitrage, Chaos Eviction Mode)</div>
+          </button>
+        </div>
+
+        <div class="auth-divider"><span>OR ENTER CUSTOM USER</span></div>
+
+        <div class="auth-input-group">
+          <label for="customEmailInput" class="auth-input-label">User Email Address</label>
+          <div class="auth-input-row">
+            <input type="email" id="customEmailInput" class="neo-input" placeholder="e.g. developer@splitstream.io" value="alice@example.com">
+            <button type="button" class="neo-btn-sm" id="btnCustomLogin">Log In</button>
+          </div>
+        </div>
+
+        <div class="db-tier-manage-box">
+          <span class="db-verify-text">Database Verified SLA Tier: <strong id="dbVerifiedTierDisplay">PREMIUM</strong></span>
+          <button type="button" class="text-link-btn" id="btnToggleTier">Toggle Tier in PostgreSQL</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Video.js HTML5 Player Library (Vanilla JS CDN) -->
+  <script src="https://vjs.zencdn.net/8.10.0/video.min.js"></script>
+
+  <!-- Client Application Script -->
+  <script src="/static/app.js"></script>
+</body>
+
+</html>

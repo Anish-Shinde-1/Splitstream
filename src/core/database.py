@@ -49,7 +49,43 @@ def get_user_by_email(email: str) -> dict:
                 )
                 user = cur.fetchone()
                 conn.commit()
-            return user
+            return dict(user) if user else None
+    finally:
+        conn.close()
+
+
+def get_all_users() -> list[dict]:
+    """Fetches all registered users and their SLA subscription tiers."""
+    conn = get_db_connection()
+    try:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT user_id, email, subscription_tier, created_at FROM users ORDER BY email ASC;")
+            rows = cur.fetchall()
+            return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def upsert_user(email: str, subscription_tier: str = "free") -> dict:
+    """Inserts or updates a user's subscription tier in PostgreSQL."""
+    tier = str(subscription_tier).lower()
+    if tier not in ("free", "premium"):
+        tier = "free"
+    conn = get_db_connection()
+    try:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                """
+                INSERT INTO users (email, subscription_tier)
+                VALUES (%s, %s)
+                ON CONFLICT (email) DO UPDATE SET subscription_tier = EXCLUDED.subscription_tier
+                RETURNING user_id, email, subscription_tier, created_at;
+                """,
+                (email, tier),
+            )
+            user = cur.fetchone()
+            conn.commit()
+            return dict(user) if user else None
     finally:
         conn.close()
 
@@ -152,10 +188,13 @@ def complete_job_rollup(job_id: str, total_processing_time: float, output_s3_pre
         conn.close()
 
 
-def get_job_summary(job_id: str) -> dict:
+def get_job_summary(job_id: str, retries: int = 5, delay: float = 2.0) -> dict:
     """Retrieves full job details and metadata from PostgreSQL."""
-    conn = get_db_connection()
+    conn = None
     try:
+        conn = get_db_connection(retries=retries, delay=delay)
+        if not conn:
+            return None
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute(
                 """
@@ -171,4 +210,9 @@ def get_job_summary(job_id: str) -> dict:
             )
             return cur.fetchone()
     finally:
-        conn.close()
+        if conn:
+            try:
+                conn.close()
+            except Exception:
+                pass
+

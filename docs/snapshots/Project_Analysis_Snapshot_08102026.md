@@ -17,7 +17,7 @@ Modern video processing infrastructure faces two acute challenges:
 SplitStream bridges **GOP-aligned video micro-chunking (MapReduce)** with **SLA-aware cloud infrastructure arbitrage (Spot vs. On-Demand instances)** to achieve an estimated **3×–5× turnaround speedup** and up to **50%–70% infrastructure cost savings**.
 
 ### 1.2. The 24-Hour Transformation
-Yesterday's snapshot ([Project_Analysis_Snapshot_07102026.md](file:///c:/Users/Anish/Desktop/Splitstream/docs/Project_Analysis_Snapshot_07102026.md)) captured the project at the end of its prototype phase (`src/mapreduce_local`):
+Yesterday's snapshot ([Project_Analysis_Snapshot_07102026.md](file:///c:/Users/Anish/Desktop/Splitstream/docs/snapshots/Project_Analysis_Snapshot_07102026.md)) captured the project at the end of its prototype phase (`src/mapreduce_local`):
 - Compute and storage were tightly coupled via local host bind mounts (`./storage:/storage`).
 - Workload routing was manual and hardcoded to fixed 2-second chunks.
 - A single unmanaged RabbitMQ queue handled all tasks without priority or SLA differentiation.

@@ -39,11 +39,15 @@ def get_rabbitmq_connection(host=None, port=None, user=None, password=None) -> p
     return pika.BlockingConnection(pika.ConnectionParameters(rmq_host, rmq_port, "/", credentials))
 
 
-def setup_queue_topology(channel: pika.adapters.blocking_connection.BlockingChannel) -> dict:
+def setup_queue_topology(channel: pika.adapters.blocking_connection.BlockingChannel = None) -> dict:
     """
     Declares exchanges, dead letter queues, and dual-tier SLA queues with proper bindings.
     Safe to call multiple times (idempotent).
     """
+    conn_to_close = None
+    if channel is None:
+        conn_to_close = get_rabbitmq_connection()
+        channel = conn_to_close.channel()
     # 1. Declare Primary Direct Exchange
     channel.exchange_declare(
         exchange=EXCHANGE_NAME,
@@ -96,6 +100,12 @@ def setup_queue_topology(channel: pika.adapters.blocking_connection.BlockingChan
         exchange=EXCHANGE_NAME,
         routing_key=FREE_ROUTING_KEY,
     )
+
+    if conn_to_close:
+        try:
+            conn_to_close.close()
+        except Exception:
+            pass
 
     return {
         "exchange": EXCHANGE_NAME,

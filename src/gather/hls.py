@@ -83,29 +83,90 @@ def build_and_upload_hls_package(
     segments_by_res: dict,
     chunk_sec: float = 2.0,
     local_output_dir: str = None,
+    local_final_dir: str = None,
     bucket_name: str = DEFAULT_BUCKET,
 ) -> dict:
     """
-    Generates all variant playlists and master playlist, saves locally,
-    and uploads to S3 under s3://{bucket}/hls/{job_id}/.
+    Generates continuous RFC 8216 HLS packages from stitched monolithic MP4 renditions
+    using FFmpeg copy muxing. Ensures monotonic PTS timestamps and exact segment durations.
+    Uploads all manifests and .ts segments to S3 under hls/{job_id}/.
     """
+    import subprocess
+    from src.core.storage import get_object_bytes
+
     local_dir = local_output_dir or os.path.abspath(f"./storage/final/{job_id}/hls")
     os.makedirs(local_dir, exist_ok=True)
+    parent_final_dir = local_final_dir or os.path.dirname(local_dir)
 
     available_res = []
     uploaded_keys = []
 
     for res, ts_files in segments_by_res.items():
-        if not ts_files:
+        if not ts_files and not os.path.exists(os.path.join(parent_final_dir, f"final_output_{res}.mp4")):
             continue
+
         available_res.append(res)
         res_dir = os.path.join(local_dir, res)
+        os.makedirs(res_dir, exist_ok=True)
         playlist_path = os.path.join(res_dir, "index.m3u8")
-        generate_variant_playlist(ts_files, chunk_sec=chunk_sec, out_filepath=playlist_path)
 
-        s3_key = f"hls/{job_id}/{res}/index.m3u8"
-        upload_file(playlist_path, s3_key, bucket_name=bucket_name)
-        uploaded_keys.append(s3_key)
+        # 1. Locate stitched monolithic MP4 (local or download from S3)
+        local_mp4 = os.path.join(parent_final_dir, f"final_output_{res}.mp4")
+        if not os.path.exists(local_mp4):
+            try:
+                mp4_bytes = get_object_bytes(f"final/{job_id}/final_output_{res}.mp4", bucket_name=bucket_name)
+                with open(local_mp4, "wb") as f:
+                    f.write(mp4_bytes)
+            except Exception as e:
+                print(f" [HLS] Notice: Could not retrieve final_output_{res}.mp4: {e}", flush=True)
+
+        hls_success = False
+        if os.path.exists(local_mp4):
+            # Segment continuous MP4 into monotonic, sample-accurate HLS
+            segment_pattern = os.path.join(res_dir, "segment_%03d.ts")
+            cmd = [
+                "ffmpeg", "-y", "-i", local_mp4,
+                "-c", "copy",
+                "-hls_time", str(chunk_sec),
+                "-hls_list_size", "0",
+                "-hls_segment_filename", segment_pattern,
+                playlist_path,
+            ]
+            res_code = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if res_code.returncode == 0 and os.path.exists(playlist_path):
+                hls_success = True
+                # Upload all generated .ts segments and index.m3u8
+                for item in os.listdir(res_dir):
+                    item_path = os.path.join(res_dir, item)
+                    if os.path.isfile(item_path):
+                        s3_key = f"hls/{job_id}/{res}/{item}"
+                        upload_file(item_path, s3_key, bucket_name=bucket_name)
+                        uploaded_keys.append(s3_key)
+                print(f" [OK] Continuous HLS package uploaded for {res} -> s3://{bucket_name}/hls/{job_id}/{res}/index.m3u8", flush=True)
+
+        if not hls_success:
+            # Fallback: Generate variant playlist referencing chunk files with discontinuity tags
+            sorted_ts = sorted(ts_files or [], key=get_chunk_index)
+            target_dur = max(1, int(round(chunk_sec + 1)))
+            lines = [
+                "#EXTM3U",
+                "#EXT-X-VERSION:3",
+                f"#EXT-X-TARGETDURATION:{target_dur}",
+                "#EXT-X-MEDIA-SEQUENCE:0",
+                "#EXT-X-PLAYLIST-TYPE:VOD",
+            ]
+            for idx, fname in enumerate(sorted_ts):
+                if idx > 0:
+                    lines.append("#EXT-X-DISCONTINUITY")
+                lines.append(f"#EXTINF:{chunk_sec:.6f},")
+                lines.append(os.path.basename(fname))
+            lines.append("#EXT-X-ENDLIST\n")
+
+            with open(playlist_path, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines))
+            s3_key = f"hls/{job_id}/{res}/index.m3u8"
+            upload_file(playlist_path, s3_key, bucket_name=bucket_name)
+            uploaded_keys.append(s3_key)
 
     # Master Playlist
     master_path = os.path.join(local_dir, "master.m3u8")

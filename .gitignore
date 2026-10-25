@@ -60,7 +60,13 @@ Thumbs.db
 *.swp
 *.swo
 
-# 6. Internal Engineering Plans & Working Milestone Reports
+# 6. Internal Engineering Plans & Working Milestone Reports / Excluded Drafts
 plans/
-docs/Milestone_*.md
+docs/milestones/
+docs/snapshots/splitstream_technical_audit.md
+docs/synopsis/markdown-to-word-default-times-12pt.docx
+docs/synopsis/smaller-markdown-to-word-default-default-12pt.docx
+docs/synopsis/smaller_project_synopsis_content.md
+docs/synopsis/7 Sem - SYNOPSIS Final.docx
+docs/synopsis/SYNOPSIS.docx
 
