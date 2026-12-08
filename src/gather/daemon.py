@@ -11,7 +11,7 @@ import json
 import time
 
 from src.core.config import REDIS_HOST, REDIS_PORT, DEFAULT_BUCKET
-from src.core.redis_state import get_redis_client, get_all_chunk_timings
+from src.core.redis_state import get_redis_client, get_all_chunk_timings, mark_job_completed
 from src.core.database import complete_job_rollup, get_job_summary
 from src.gather.stitcher import stitch_all_renditions
 from src.gather.hls import build_and_upload_hls_package
@@ -77,8 +77,9 @@ def reduce_job(job_id: str, bucket: str = DEFAULT_BUCKET) -> bool:
     )
     print(f" [OK] Persisted final state & {len(chunk_timings)} chunk telemetry records to PostgreSQL.", flush=True)
 
-    # 5. Broadcast Completion Event via Redis
+    # 5. Mark Completed & Broadcast Completion Event via Redis
     r = get_redis_client()
+    mark_job_completed(job_id, client=r)
     event_payload = json.dumps({
         "event": "job_completed",
         "job_id": job_id,
@@ -125,7 +126,7 @@ def start_daemon():
         if not job_id:
             continue
 
-        if is_complete or progress >= 100.0:
+        if is_complete:
             lock_key = f"gather_lock:{job_id}"
             acquired = r.set(lock_key, "locked", nx=True, ex=600)
             if acquired:
