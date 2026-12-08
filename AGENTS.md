@@ -7,7 +7,7 @@ All contributors and coding agents working on **SplitStream** must follow these 
 1. **Never commit directly to `main`.**
    - Always branch off `main` using a prefixed branch name (`feat/`, `fix/`, `chore/`, `docs/`).
 2. **Small, Atomic PRs only.**
-   - Maximum **4 files touched** and **under 200 lines of diff** per PR.
+   - Maximum **4 files touched** and **under 300 lines of diff** per PR.
    - If a GitHub Issue is larger, split it into smaller issues and PRs.
 3. **No drive-by refactors.**
    - Only modify code directly related to the assigned GitHub Issue.
