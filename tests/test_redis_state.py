@@ -25,6 +25,7 @@ class FakeRedis:
 
     def __init__(self):
         self.hashes, self.sets, self.published = {}, {}, []
+        self.ttls, self.expire_calls = {}, []
 
     def hset(self, key, field=None, value=None, mapping=None):
         bucket = self.hashes.setdefault(key, {})
@@ -63,9 +64,14 @@ class FakeRedis:
         for k in keys:
             self.hashes.pop(k, None)
             self.sets.pop(k, None)
+            self.ttls.pop(k, None)
 
     def expire(self, key, ttl):
-        return int(key in self.hashes or key in self.sets)
+        existed = key in self.hashes or key in self.sets
+        self.expire_calls.append((key, ttl, existed))
+        if existed:
+            self.ttls[key] = ttl
+        return int(existed)
 
     def publish(self, channel, message):
         self.published.append((channel, json.loads(message)))
@@ -140,3 +146,24 @@ def test_status_hides_hls_while_gathering_and_exposes_after_reduce():
         done = _run_coro(get_job_status("job_race"))
         assert done["status"] == "completed"
         assert done["hls_master_url"] == "/api/v1/jobs/job_race/hls/master.m3u8"
+
+
+def test_ttl_applied_after_key_creation_for_job_timing_and_completed_set():
+    r = FakeRedis()
+    init_job("job_ttl", total_chunks=2, client=r)
+
+    assert r.expire_calls == [("job:job_ttl", 86400, True)]
+    assert r.ttls == {"job:job_ttl": 86400}
+
+    record_chunk_complete("job_ttl", 0, "w1", 1.25, client=r)
+
+    assert r.ttls == {
+        "job:job_ttl": 86400,
+        "job:job_ttl:completed_set": 86400,
+        "job:job_ttl:timing": 86400,
+    }
+    assert r.expire_calls == [
+        ("job:job_ttl", 86400, True),
+        ("job:job_ttl:completed_set", 86400, True),
+        ("job:job_ttl:timing", 86400, True),
+    ]

@@ -9,6 +9,8 @@ import redis
 
 from src.core.config import REDIS_HOST, REDIS_PORT
 
+JOB_TTL_SECONDS = 86400
+
 
 def get_redis_client(host=None, port=None, retries=5, delay=2) -> redis.Redis:
     """Establishes connection to Redis with automatic retry logic."""
@@ -41,8 +43,7 @@ def init_job(job_id: str, total_chunks: int, recommended_chunk_sec: int = 2, cli
         "start_time": time.time(),
     })
     # Set 24-hour expiration so Redis memory stays clean
-    r.expire(key, 86400)
-    r.expire(f"job:{job_id}:timing", 86400)
+    r.expire(key, JOB_TTL_SECONDS)
 
 
 def record_chunk_complete(job_id: str, chunk_index: int, worker_id: str, duration: float, client: redis.Redis = None) -> tuple:
@@ -58,6 +59,7 @@ def record_chunk_complete(job_id: str, chunk_index: int, worker_id: str, duratio
 
     # 1. Idempotent chunk tracking via Redis Set (prevents duplicate redelivery inflation)
     r.sadd(completed_set_key, str(chunk_index))
+    r.expire(completed_set_key, JOB_TTL_SECONDS)
     completed_count = int(r.scard(completed_set_key))
     r.hset(job_key, "completed_chunks", completed_count)
 
@@ -67,6 +69,7 @@ def record_chunk_complete(job_id: str, chunk_index: int, worker_id: str, duratio
         "duration": round(duration, 2),
         "timestamp": time.time(),
     }))
+    r.expire(timing_key, JOB_TTL_SECONDS)
 
     # 3. Trigger gathering at most once when all expected unique chunks complete
     total = int(r.hget(job_key, "total_chunks") or 0)
