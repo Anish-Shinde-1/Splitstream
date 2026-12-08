@@ -1,6 +1,6 @@
 """
 SplitStream In-Memory Atomic State & Event Tracking.
-Leverages Redis HINCRBY and Pub/Sub for sub-millisecond coordination with zero SQL disk I/O.
+Leverages Redis Sets (SADD/SCARD) and Pub/Sub for idempotent coordination with zero SQL disk I/O.
 """
 
 import json
@@ -31,6 +31,8 @@ def init_job(job_id: str, total_chunks: int, recommended_chunk_sec: int = 2, cli
     """Initializes ephemeral atomic progress hash in Redis."""
     r = client or get_redis_client()
     key = f"job:{job_id}"
+    r.delete(f"job:{job_id}:completed_set")
+    r.hdel(key, "completion_published")
     r.hset(key, mapping={
         "total_chunks": int(total_chunks),
         "completed_chunks": 0,
@@ -45,15 +47,19 @@ def init_job(job_id: str, total_chunks: int, recommended_chunk_sec: int = 2, cli
 
 def record_chunk_complete(job_id: str, chunk_index: int, worker_id: str, duration: float, client: redis.Redis = None) -> tuple:
     """
-    Atomically records a chunk completion in memory.
-    Returns (completed_count, is_job_complete).
+    Idempotently records a chunk completion in memory using a Redis Set.
+    Returns (completed_count, is_job_complete), where is_job_complete is True
+    at most once when all unique chunks finish (transitioning status to 'gathering').
     """
     r = client or get_redis_client()
     job_key = f"job:{job_id}"
+    completed_set_key = f"job:{job_id}:completed_set"
     timing_key = f"job:{job_id}:timing"
 
-    # 1. Atomic In-Memory Increment (Sub-millisecond, zero disk I/O)
-    completed_count = r.hincrby(job_key, "completed_chunks", 1)
+    # 1. Idempotent chunk tracking via Redis Set (prevents duplicate redelivery inflation)
+    r.sadd(completed_set_key, str(chunk_index))
+    completed_count = int(r.scard(completed_set_key))
+    r.hset(job_key, "completed_chunks", completed_count)
 
     # 2. Record chunk duration in timing hash
     r.hset(timing_key, f"chunk_{chunk_index}", json.dumps({
@@ -62,12 +68,14 @@ def record_chunk_complete(job_id: str, chunk_index: int, worker_id: str, duratio
         "timestamp": time.time(),
     }))
 
-    # 3. Check if all chunks completed
+    # 3. Trigger gathering at most once when all expected unique chunks complete
     total = int(r.hget(job_key, "total_chunks") or 0)
-    is_complete = completed_count >= total
+    all_chunks_done = total > 0 and completed_count >= total
+    is_complete = False
 
-    if is_complete:
-        r.hset(job_key, "status", "completed")
+    if all_chunks_done and r.hsetnx(job_key, "completion_published", 1):
+        is_complete = True
+        r.hset(job_key, "status", "gathering")
 
     # 4. Broadcast live event via Redis Pub/Sub for WebSockets and Gather Daemon
     event_payload = json.dumps({
@@ -76,7 +84,7 @@ def record_chunk_complete(job_id: str, chunk_index: int, worker_id: str, duratio
         "chunk_index": chunk_index,
         "completed_chunks": completed_count,
         "total_chunks": total,
-        "progress_percent": round((completed_count / total) * 100, 1) if total > 0 else 100,
+        "progress_percent": round((completed_count / total) * 100, 1) if total > 0 else 0.0,
         "worker_id": worker_id,
         "is_complete": is_complete,
         "duration": round(duration, 2),
@@ -86,6 +94,12 @@ def record_chunk_complete(job_id: str, chunk_index: int, worker_id: str, duratio
     return completed_count, is_complete
 
 
+def mark_job_completed(job_id: str, client: redis.Redis = None):
+    """Marks a job as completed in Redis after Gather finishes stitching and packaging."""
+    r = client or get_redis_client()
+    r.hset(f"job:{job_id}", "status", "completed")
+
+
 def get_job_progress(job_id: str, client: redis.Redis = None) -> dict:
     """Fetches real-time in-memory progress for a given job."""
     r = client or get_redis_client()
@@ -93,13 +107,14 @@ def get_job_progress(job_id: str, client: redis.Redis = None) -> dict:
     if not data:
         return None
     total = int(data.get("total_chunks", 0))
-    completed = int(data.get("completed_chunks", 0))
+    set_count = int(r.scard(f"job:{job_id}:completed_set"))
+    completed = set_count if set_count > 0 else int(data.get("completed_chunks", 0))
     return {
         "job_id": job_id,
         "status": data.get("status", "unknown"),
         "total_chunks": total,
         "completed_chunks": completed,
-        "progress_percent": round((completed / total) * 100, 1) if total > 0 else 0,
+        "progress_percent": round((completed / total) * 100, 1) if total > 0 else 0.0,
         "recommended_chunk_sec": int(data.get("recommended_chunk_sec", 2)),
     }
 

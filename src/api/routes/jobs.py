@@ -267,7 +267,12 @@ async def get_job_status(job_id: str):
         pass
 
 
-    status = progress.get("status") or summary.get("status") or "unknown"
+    redis_status = progress.get("status")
+    db_status = summary.get("status")
+    if db_status == "completed" or redis_status == "completed":
+        status = "completed"
+    else:
+        status = redis_status or db_status or "unknown"
 
     total_chunks = int(progress.get("total_chunks") or summary.get("chunks_count") or 0)
     completed_chunks = int(progress.get("completed_chunks") or 0)
