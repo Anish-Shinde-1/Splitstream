@@ -70,3 +70,10 @@ docs/synopsis/smaller_project_synopsis_content.md
 docs/synopsis/7 Sem - SYNOPSIS Final.docx
 docs/synopsis/SYNOPSIS.docx
 
+# 7. Research Papers & Binary Office Documents
+# Exclude copyrighted PDFs and binary slide/document exports from Git
+research papers/*.pdf
+*.docx
+*.pptx
+
+
