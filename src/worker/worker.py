@@ -7,6 +7,7 @@ transcodes them into ABR tiers, uploads results, and updates Redis atomic state.
 import os
 import json
 import time
+import threading
 import tempfile
 import sys
 import pika
@@ -27,10 +28,13 @@ from src.worker.transcoder import transcode_chunk_to_abr
 WORKER_POOL = os.getenv("WORKER_POOL", "spot").upper()
 WORKER_NAME = f"{WORKER_POOL}-{os.getenv('HOSTNAME', 'stateless_worker')}"
 QUEUE_NAMES = os.getenv("QUEUE_NAMES", "premium_queue,free_queue").split(",")
+HEARTBEAT_POLL_INTERVAL_SEC = float(os.getenv("HEARTBEAT_POLL_INTERVAL_SEC", "1.0"))
 
 
-def create_callback(redis_client):
+def create_callback(redis_client, heartbeat_interval: float = None):
     """Factory to create a message callback with the initialized redis client."""
+    poll_interval = max(0.01, HEARTBEAT_POLL_INTERVAL_SEC if heartbeat_interval is None else heartbeat_interval)
+
     def callback(ch, method, properties, body):
         try:
             task = json.loads(body.decode())
@@ -80,31 +84,60 @@ def create_callback(redis_client):
             except Exception:
                 pass
 
-        # Ephemeral Isolation: Scratch space in container /tmp, auto-wiped on exit
-        with tempfile.TemporaryDirectory() as tmpdir:
-            local_input = os.path.join(tmpdir, "input.mp4")
+        # Ephemeral Isolation: Run download/encode in a background thread so AMQP heartbeats stay alive
+        outcome = {"dl_err": None, "transcode_err": None, "all_successful": False, "metrics": {}}
 
-            # Download raw chunk from S3
-            dl_start = time.time()
-            try:
-                download_file(s3_input_key, local_input, bucket_name=bucket)
-                dl_elapsed = round(time.time() - dl_start, 2)
-                print(f"   [{WORKER_NAME}] -> Pulled s3://{bucket}/{s3_input_key} in {dl_elapsed}s", flush=True)
-            except Exception as dl_err:
-                error_code = str(getattr(dl_err, "response", {}).get("Error", {}).get("Code", ""))
-                is_permanent_missing = error_code in ("NoSuchKey", "404")
-                print(f"   [{WORKER_NAME}] [X] Error downloading S3 object {s3_input_key}: {dl_err}", flush=True)
-                ch.basic_nack(delivery_tag=method.delivery_tag, requeue=not is_permanent_missing)
-                return
+        def _run_chunk_work():
+            with tempfile.TemporaryDirectory() as tmpdir:
+                local_input = os.path.join(tmpdir, "input.mp4")
 
-            # Pure FFmpeg ABR Transcoding across resolutions
-            all_successful, metrics = transcode_chunk_to_abr(
-                local_input=local_input,
-                tmpdir=tmpdir,
-                targets=targets,
-                bucket_name=bucket,
-                worker_name=WORKER_NAME,
-            )
+                dl_start = time.time()
+                try:
+                    download_file(s3_input_key, local_input, bucket_name=bucket)
+                    dl_elapsed = round(time.time() - dl_start, 2)
+                    print(f"   [{WORKER_NAME}] -> Pulled s3://{bucket}/{s3_input_key} in {dl_elapsed}s", flush=True)
+                except Exception as dl_err:
+                    outcome["dl_err"] = dl_err
+                    return
+
+                try:
+                    all_ok, metrics = transcode_chunk_to_abr(
+                        local_input=local_input,
+                        tmpdir=tmpdir,
+                        targets=targets,
+                        bucket_name=bucket,
+                        worker_name=WORKER_NAME,
+                    )
+                    outcome["all_successful"] = all_ok
+                    outcome["metrics"] = metrics
+                except Exception as transcode_err:
+                    outcome["transcode_err"] = transcode_err
+
+        work_thread = threading.Thread(target=_run_chunk_work, daemon=True)
+        work_thread.start()
+        conn = getattr(ch, "connection", None)
+        heartbeat_failed = False
+        while work_thread.is_alive():
+            work_thread.join(timeout=poll_interval)
+            if not heartbeat_failed and conn is not None and hasattr(conn, "process_data_events"):
+                try:
+                    conn.process_data_events()
+                except Exception as hb_err:
+                    heartbeat_failed = True
+                    print(f"   [{WORKER_NAME}] [!] RabbitMQ heartbeat pump error: {hb_err}", flush=True)
+
+        if outcome["dl_err"] is not None:
+            dl_err = outcome["dl_err"]
+            error_code = str(getattr(dl_err, "response", {}).get("Error", {}).get("Code", ""))
+            is_permanent_missing = error_code in ("NoSuchKey", "404")
+            print(f"   [{WORKER_NAME}] [X] Error downloading S3 object {s3_input_key}: {dl_err}", flush=True)
+            ch.basic_nack(delivery_tag=method.delivery_tag, requeue=not is_permanent_missing)
+            return
+
+        if outcome["transcode_err"] is not None:
+            print(f"   [{WORKER_NAME}] [X] Unexpected transcode error on Chunk #{idx}: {outcome['transcode_err']}", flush=True)
+
+        all_successful = outcome["all_successful"]
 
         # In-Memory Atomic State Update & Message Acknowledgment
         total_elapsed = round(time.time() - chunk_start_t, 2)
