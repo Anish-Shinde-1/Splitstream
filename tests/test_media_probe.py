@@ -24,6 +24,7 @@ client = TestClient(app, raise_server_exceptions=False)
 
 
 class TestMediaProbeEndpoints:
+    @pytest.mark.integration
     def test_probe_benchmark_asset(self):
         response = client.post("/api/v1/media/probe", json={"sample": True})
         assert response.status_code == 200
@@ -49,7 +50,9 @@ class TestMediaProbeEndpoints:
         assert "target_resolutions" in rec
         assert len(rec["target_resolutions"]) > 0
 
-    def test_strict_upscaling_prevention_480p(self):
+    def test_strict_upscaling_prevention_480p(self, tmp_path):
+        dummy_video = tmp_path / "sample_480p.mp4"
+        dummy_video.write_bytes(b"")
         # Mock metadata for a 480p video (width=854, height=480)
         mock_meta = {
             "duration": 60.0,
@@ -67,7 +70,7 @@ class TestMediaProbeEndpoints:
         }
 
         with patch("src.api.routes.media.extract_video_metadata", return_value=mock_meta):
-            result = analyze_video_and_generate_recommendations("./storage/raw/input.mp4")
+            result = analyze_video_and_generate_recommendations(str(dummy_video))
 
             ladder = result["ladder_analysis"]
             eligible = ladder["eligible_resolutions"]
@@ -89,7 +92,9 @@ class TestMediaProbeEndpoints:
             assert "1080p" not in rec_targets
             assert "720p" not in rec_targets
 
-    def test_strict_upscaling_prevention_720p(self):
+    def test_strict_upscaling_prevention_720p(self, tmp_path):
+        dummy_video = tmp_path / "sample_720p.mp4"
+        dummy_video.write_bytes(b"")
         # Mock metadata for a 720p video (width=1280, height=720)
         mock_meta = {
             "duration": 30.0,
@@ -107,7 +112,7 @@ class TestMediaProbeEndpoints:
         }
 
         with patch("src.api.routes.media.extract_video_metadata", return_value=mock_meta):
-            result = analyze_video_and_generate_recommendations("./storage/raw/input.mp4")
+            result = analyze_video_and_generate_recommendations(str(dummy_video))
 
             ladder = result["ladder_analysis"]
             assert "1080p" not in ladder["eligible_resolutions"]
