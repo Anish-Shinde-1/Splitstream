@@ -175,9 +175,13 @@ async def probe_media(payload: ProbeRequest):
                 raise HTTPException(status_code=404, detail=f"Benchmark asset not found at {RAW_BENCHMARK_PATH}")
             target_path = RAW_BENCHMARK_PATH
         elif payload.local_path:
-            if not os.path.exists(payload.local_path):
+            raw_root = os.path.realpath("./storage/raw")
+            resolved_path = os.path.realpath(payload.local_path)
+            if os.path.commonpath([raw_root, resolved_path]) != raw_root:
+                raise HTTPException(status_code=403, detail="Access denied: local_path must reside inside storage/raw/.")
+            if not os.path.exists(resolved_path):
                 raise HTTPException(status_code=404, detail=f"Local media file not found at: {payload.local_path}")
-            target_path = payload.local_path
+            target_path = resolved_path
         elif payload.s3_key:
             # Download temporarily from SeaweedFS S3 to probe
             temp_dir = tempfile.mkdtemp(prefix="splitstream_probe_")
