@@ -26,7 +26,7 @@ from src.worker.transcoder import transcode_chunk_to_abr
 
 WORKER_POOL = os.getenv("WORKER_POOL", "spot").upper()
 WORKER_NAME = f"{WORKER_POOL}-{os.getenv('HOSTNAME', 'stateless_worker')}"
-QUEUE_NAMES = os.getenv("QUEUE_NAMES", "transcode_queue,premium_queue,free_queue").split(",")
+QUEUE_NAMES = os.getenv("QUEUE_NAMES", "premium_queue,free_queue").split(",")
 
 
 def create_callback(redis_client):
@@ -92,7 +92,7 @@ def create_callback(redis_client):
                 print(f"   [{WORKER_NAME}] -> Pulled s3://{bucket}/{s3_input_key} in {dl_elapsed}s", flush=True)
             except Exception as dl_err:
                 print(f"   [{WORKER_NAME}] [X] Error downloading S3 object {s3_input_key}: {dl_err}", flush=True)
-                ch.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
+                ch.basic_nack(delivery_tag=method.delivery_tag, requeue=True)
                 return
 
             # Pure FFmpeg ABR Transcoding across resolutions
@@ -117,10 +117,10 @@ def create_callback(redis_client):
                 )
                 print(f" [{WORKER_NAME}] [OK] Chunk #{idx} Complete! Total Time: {total_elapsed}s", flush=True)
                 print(f"   [{WORKER_NAME}] [REDIS] In-Memory Progress: {completed_count}/{total_chunks} (Job Complete: {is_complete})", flush=True)
+                ch.basic_ack(delivery_tag=method.delivery_tag)
             except Exception as redis_err:
-                print(f"   [{WORKER_NAME}] [!] Redis state update warning: {redis_err}", flush=True)
-
-            ch.basic_ack(delivery_tag=method.delivery_tag)
+                print(f"   [{WORKER_NAME}] [!] Redis state update failed, requeuing chunk #{idx}: {redis_err}", flush=True)
+                ch.basic_nack(delivery_tag=method.delivery_tag, requeue=True)
         else:
             print(f" [{WORKER_NAME}] [X] Rejecting Chunk #{idx} to DLQ...", flush=True)
             ch.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
