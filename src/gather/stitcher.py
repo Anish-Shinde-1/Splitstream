@@ -25,6 +25,7 @@ def stitch_rendition(
     tmp_parent_dir: str,
     local_final_dir: str,
     bucket_name: str = DEFAULT_BUCKET,
+    expected_chunks: int = None,
 ) -> tuple[bool, list]:
     """
     Stitches all available .ts chunks for a specific resolution into an MP4 rendition.
@@ -37,6 +38,14 @@ def stitch_rendition(
         return False, []
 
     ts_keys.sort(key=get_chunk_index)
+    if expected_chunks is not None and expected_chunks > 0:
+        indices = [get_chunk_index(os.path.basename(k)) for k in ts_keys]
+        if len(ts_keys) != expected_chunks or indices != list(range(expected_chunks)):
+            print(
+                f" [X] [{job_id}] {resolution} incomplete: found {len(ts_keys)}/{expected_chunks} contiguous chunks {indices}",
+                flush=True,
+            )
+            return False, []
     segment_names = [os.path.basename(k) for k in ts_keys]
 
     print(f" [*] Stitching {len(ts_keys)} segments for {resolution}...", flush=True)
@@ -83,6 +92,7 @@ def stitch_all_renditions(
     local_final_dir: str,
     resolutions: list = None,
     bucket_name: str = DEFAULT_BUCKET,
+    expected_chunks: int = None,
 ) -> tuple[int, dict]:
     """
     Iterates over target resolutions, stitching MP4 renditions in an ephemeral scratch space.
@@ -101,6 +111,7 @@ def stitch_all_renditions(
                 tmp_parent_dir=tmp_gather_dir,
                 local_final_dir=local_final_dir,
                 bucket_name=bucket_name,
+                expected_chunks=expected_chunks,
             )
             if success:
                 merged_count += 1

@@ -11,7 +11,7 @@ import json
 import time
 
 from src.core.config import REDIS_HOST, REDIS_PORT, DEFAULT_BUCKET
-from src.core.redis_state import get_redis_client, get_all_chunk_timings, mark_job_completed
+from src.core.redis_state import get_redis_client, get_all_chunk_timings, get_job_progress, mark_job_completed
 from src.core.database import complete_job_rollup, get_job_summary
 from src.gather.stitcher import stitch_all_renditions
 from src.gather.hls import build_and_upload_hls_package
@@ -31,13 +31,21 @@ def reduce_job(job_id: str, bucket: str = DEFAULT_BUCKET) -> bool:
     start_time = time.time()
 
     local_final_dir = os.path.abspath(f"./storage/final/{job_id}")
+    r = get_redis_client()
+    progress = get_job_progress(job_id, client=r) or {}
+    summary = get_job_summary(job_id) or {}
+    expected_chunks = int(progress.get("total_chunks") or summary.get("chunks_count") or summary.get("total_chunks") or 0) or None
 
     # 1. Stitch all ABR MP4 renditions from S3 chunks
     merged_count, segments_by_res = stitch_all_renditions(
         job_id=job_id,
         local_final_dir=local_final_dir,
         bucket_name=bucket,
+        expected_chunks=expected_chunks,
     )
+    if merged_count == 0:
+        print(f" [X] [GATHER-DAEMON] Refusing to mark {job_id} completed: no complete renditions stitched.", flush=True)
+        return False
 
     # 2. Generate RFC 8216 HLS Playlists
     print(f"\n[GATHER-DAEMON] Generating Multi-Variant ABR HLS package...", flush=True)
