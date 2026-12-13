@@ -37,6 +37,7 @@ class TestStaticAndRootDelivery:
         assert "Adaptive Bitrate" in response.text
 
 
+@pytest.mark.integration
 class TestJobEndpoints:
     def test_request_s3_upload(self):
         payload = {
@@ -102,6 +103,7 @@ class TestJobEndpoints:
         assert mock_scatter.called
 
 
+@pytest.mark.integration
 class TestAuthEndpoints:
     def test_get_users_list(self):
         response = client.get("/api/v1/auth/users")
@@ -128,6 +130,7 @@ class TestAuthEndpoints:
 
 
 
+@pytest.mark.integration
 class TestClusterTelemetry:
     def test_get_telemetry_schema_and_metrics(self):
         response = client.get("/api/v1/system/telemetry")
