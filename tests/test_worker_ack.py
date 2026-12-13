@@ -72,3 +72,42 @@ def test_nack_requeue_on_transient_s3_download_error():
 
     ch.basic_ack.assert_not_called()
     ch.basic_nack.assert_called_once_with(delivery_tag=99, requeue=True)
+
+
+def test_nack_no_requeue_on_permanent_s3_missing_key():
+    from botocore.exceptions import ClientError
+
+    ch, method, props, body = _make_delivery(
+        {"job_id": "job_1", "chunk_index": 0, "total_chunks": 2, "s3_input_key": "raw/job_1/missing.mp4"},
+        delivery_tag=101,
+    )
+    callback = worker_mod.create_callback(redis_client=MagicMock())
+    not_found = ClientError({"Error": {"Code": "NoSuchKey", "Message": "Not Found"}}, "GetObject")
+
+    with patch.object(worker_mod, "should_trigger_preemption", return_value=False), \
+         patch.object(worker_mod, "download_file", side_effect=not_found):
+        callback(ch, method, props, body)
+
+    ch.basic_ack.assert_not_called()
+    ch.basic_nack.assert_called_once_with(delivery_tag=101, requeue=False)
+
+
+def test_ack_error_not_misclassified_as_redis_failure_or_nacked():
+    import pytest
+
+    ch, method, props, body = _make_delivery(
+        {"job_id": "job_1", "chunk_index": 0, "total_chunks": 2, "s3_input_key": "raw/job_1/c0.mp4"},
+        delivery_tag=105,
+    )
+    ch.basic_ack.side_effect = ConnectionError("amqp channel closed")
+    callback = worker_mod.create_callback(redis_client=MagicMock())
+
+    with patch.object(worker_mod, "should_trigger_preemption", return_value=False), \
+         patch.object(worker_mod, "download_file"), \
+         patch.object(worker_mod, "transcode_chunk_to_abr", return_value=(True, {})), \
+         patch.object(worker_mod, "record_chunk_complete", return_value=(1, False)):
+        with pytest.raises(ConnectionError):
+            callback(ch, method, props, body)
+
+    ch.basic_ack.assert_called_once_with(delivery_tag=105)
+    ch.basic_nack.assert_not_called()

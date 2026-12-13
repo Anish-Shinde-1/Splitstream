@@ -91,8 +91,10 @@ def create_callback(redis_client):
                 dl_elapsed = round(time.time() - dl_start, 2)
                 print(f"   [{WORKER_NAME}] -> Pulled s3://{bucket}/{s3_input_key} in {dl_elapsed}s", flush=True)
             except Exception as dl_err:
+                error_code = str(getattr(dl_err, "response", {}).get("Error", {}).get("Code", ""))
+                is_permanent_missing = error_code in ("NoSuchKey", "404")
                 print(f"   [{WORKER_NAME}] [X] Error downloading S3 object {s3_input_key}: {dl_err}", flush=True)
-                ch.basic_nack(delivery_tag=method.delivery_tag, requeue=True)
+                ch.basic_nack(delivery_tag=method.delivery_tag, requeue=not is_permanent_missing)
                 return
 
             # Pure FFmpeg ABR Transcoding across resolutions
@@ -115,12 +117,13 @@ def create_callback(redis_client):
                     duration=total_elapsed,
                     client=redis_client,
                 )
-                print(f" [{WORKER_NAME}] [OK] Chunk #{idx} Complete! Total Time: {total_elapsed}s", flush=True)
-                print(f"   [{WORKER_NAME}] [REDIS] In-Memory Progress: {completed_count}/{total_chunks} (Job Complete: {is_complete})", flush=True)
-                ch.basic_ack(delivery_tag=method.delivery_tag)
             except Exception as redis_err:
                 print(f"   [{WORKER_NAME}] [!] Redis state update failed, requeuing chunk #{idx}: {redis_err}", flush=True)
                 ch.basic_nack(delivery_tag=method.delivery_tag, requeue=True)
+            else:
+                print(f" [{WORKER_NAME}] [OK] Chunk #{idx} Complete! Total Time: {total_elapsed}s", flush=True)
+                print(f"   [{WORKER_NAME}] [REDIS] In-Memory Progress: {completed_count}/{total_chunks} (Job Complete: {is_complete})", flush=True)
+                ch.basic_ack(delivery_tag=method.delivery_tag)
         else:
             print(f" [{WORKER_NAME}] [X] Rejecting Chunk #{idx} to DLQ...", flush=True)
             ch.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
