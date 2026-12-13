@@ -84,3 +84,40 @@ def test_reduce_job_returns_false_without_marking_complete_when_incomplete():
     assert mock_stitch.call_args.kwargs["expected_chunks"] == 3
     mock_rollup.assert_not_called()
     mock_mark.assert_not_called()
+
+
+def test_stitch_all_renditions_rejects_when_any_present_rendition_is_incomplete(tmp_path):
+    # 720p is complete (2/2), 1080p is incomplete (1/2), 480p was not requested (0)
+    def fake_list(prefix="", bucket_name=None):
+        if "/1080p/" in prefix:
+            return ["processed/job_mix/1080p/out_chunk_000.ts"]
+        if "/720p/" in prefix:
+            return [
+                "processed/job_mix/720p/out_chunk_000.ts",
+                "processed/job_mix/720p/out_chunk_001.ts",
+            ]
+        return []
+
+    def fake_download(key, local_path, bucket_name=None):
+        os.makedirs(os.path.dirname(local_path), exist_ok=True)
+        with open(local_path, "wb") as f:
+            f.write(b"ts-data")
+
+    def fake_run(cmd, **kwargs):
+        with open(cmd[-1], "wb") as f:
+            f.write(b"mp4-data")
+        return SimpleNamespace(returncode=0)
+
+    with patch.object(stitcher_mod, "list_objects", side_effect=fake_list), \
+         patch.object(stitcher_mod, "download_file", side_effect=fake_download), \
+         patch.object(stitcher_mod, "upload_file"), \
+         patch.object(stitcher_mod.subprocess, "run", side_effect=fake_run):
+        merged_count, segments = stitcher_mod.stitch_all_renditions(
+            job_id="job_mix",
+            local_final_dir=str(tmp_path / "final"),
+            resolutions=["1080p", "720p", "480p"],
+            expected_chunks=2,
+        )
+
+    assert merged_count == 0
+    assert segments == {}

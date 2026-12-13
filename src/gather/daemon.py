@@ -63,7 +63,6 @@ def reduce_job(job_id: str, bucket: str = DEFAULT_BUCKET) -> bool:
 
     # 3. Pull Redis Timings & Execute COVT Profiling
     chunk_timings = get_all_chunk_timings(job_id)
-    summary = get_job_summary(job_id) or {}
     meta_info = {
         "recommended_chunk_sec": summary.get("recommended_chunk_sec", 2),
         "codec": "h264",
