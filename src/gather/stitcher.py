@@ -5,6 +5,7 @@ Downloads distributed MPEG-TS chunks from S3 and concatenates them into MP4 rend
 
 import os
 import re
+import shutil
 import time
 import subprocess
 import tempfile
@@ -80,9 +81,9 @@ def stitch_rendition(
         s3_final_key = f"final/{job_id}/final_output_{resolution}.mp4"
         upload_file(tmp_output_mp4, s3_final_key, bucket_name=bucket_name)
 
+        os.makedirs(local_final_dir, exist_ok=True)
         local_copy = os.path.join(local_final_dir, f"final_output_{resolution}.mp4")
-        with open(tmp_output_mp4, "rb") as src_f, open(local_copy, "wb") as dst_f:
-            dst_f.write(src_f.read())
+        shutil.copyfile(tmp_output_mp4, local_copy)
 
         print(f" [OK] {resolution} rendition assembled -> s3://{bucket_name}/{s3_final_key}", flush=True)
         return True, segment_names

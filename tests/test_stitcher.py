@@ -121,3 +121,36 @@ def test_stitch_all_renditions_rejects_when_any_present_rendition_is_incomplete(
 
     assert merged_count == 0
     assert segments == {}
+
+
+def test_stitch_rendition_streams_copy_with_shutil(tmp_path):
+    s3_keys = ["processed/job_2/720p/out_chunk_000.ts"]
+
+    def fake_download(key, local_path, bucket_name=None):
+        os.makedirs(os.path.dirname(local_path), exist_ok=True)
+        with open(local_path, "wb") as f:
+            f.write(b"ts-data")
+
+    def fake_run(cmd, **kwargs):
+        with open(cmd[-1], "wb") as f:
+            f.write(b"streamed-mp4")
+        return SimpleNamespace(returncode=0)
+
+    final_dir = tmp_path / "final"
+    with patch.object(stitcher_mod, "list_objects", return_value=s3_keys), \
+         patch.object(stitcher_mod, "download_file", side_effect=fake_download), \
+         patch.object(stitcher_mod, "upload_file"), \
+         patch.object(stitcher_mod.subprocess, "run", side_effect=fake_run), \
+         patch.object(stitcher_mod.shutil, "copyfile", wraps=stitcher_mod.shutil.copyfile) as mock_copy:
+        ok, segs = stitcher_mod.stitch_rendition(
+            job_id="job_2",
+            resolution="720p",
+            tmp_parent_dir=str(tmp_path / "tmp"),
+            local_final_dir=str(final_dir),
+            expected_chunks=1,
+        )
+
+    assert ok is True
+    assert segs == ["out_chunk_000.ts"]
+    mock_copy.assert_called_once()
+    assert (final_dir / "final_output_720p.mp4").read_bytes() == b"streamed-mp4"
