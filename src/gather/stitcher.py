@@ -25,6 +25,8 @@ def stitch_rendition(
     tmp_parent_dir: str,
     local_final_dir: str,
     bucket_name: str = DEFAULT_BUCKET,
+    expected_chunks: int = None,
+    incomplete_out: list = None,
 ) -> tuple[bool, list]:
     """
     Stitches all available .ts chunks for a specific resolution into an MP4 rendition.
@@ -36,7 +38,17 @@ def stitch_rendition(
     if not ts_keys:
         return False, []
 
-    ts_keys.sort(key=get_chunk_index)
+    ts_keys.sort(key=lambda k: get_chunk_index(os.path.basename(k)))
+    if expected_chunks is not None and expected_chunks > 0:
+        indices = [get_chunk_index(os.path.basename(k)) for k in ts_keys]
+        if len(ts_keys) != expected_chunks or indices != list(range(expected_chunks)):
+            print(
+                f" [X] [{job_id}] {resolution} incomplete: found {len(ts_keys)}/{expected_chunks} contiguous chunks {indices}",
+                flush=True,
+            )
+            if incomplete_out is not None:
+                incomplete_out.append(resolution)
+            return False, []
     segment_names = [os.path.basename(k) for k in ts_keys]
 
     print(f" [*] Stitching {len(ts_keys)} segments for {resolution}...", flush=True)
@@ -75,6 +87,8 @@ def stitch_rendition(
         print(f" [OK] {resolution} rendition assembled -> s3://{bucket_name}/{s3_final_key}", flush=True)
         return True, segment_names
 
+    if incomplete_out is not None:
+        incomplete_out.append(resolution)
     return False, segment_names
 
 
@@ -83,6 +97,7 @@ def stitch_all_renditions(
     local_final_dir: str,
     resolutions: list = None,
     bucket_name: str = DEFAULT_BUCKET,
+    expected_chunks: int = None,
 ) -> tuple[int, dict]:
     """
     Iterates over target resolutions, stitching MP4 renditions in an ephemeral scratch space.
@@ -92,6 +107,7 @@ def stitch_all_renditions(
     os.makedirs(local_final_dir, exist_ok=True)
     segments_by_res = {}
     merged_count = 0
+    incomplete_resolutions = []
 
     with tempfile.TemporaryDirectory() as tmp_gather_dir:
         for res in res_list:
@@ -101,9 +117,18 @@ def stitch_all_renditions(
                 tmp_parent_dir=tmp_gather_dir,
                 local_final_dir=local_final_dir,
                 bucket_name=bucket_name,
+                expected_chunks=expected_chunks,
+                incomplete_out=incomplete_resolutions,
             )
             if success:
                 merged_count += 1
                 segments_by_res[res] = seg_names
+
+    if incomplete_resolutions:
+        print(
+            f" [X] [{job_id}] Refusing partial completion: incomplete renditions {incomplete_resolutions}",
+            flush=True,
+        )
+        return 0, {}
 
     return merged_count, segments_by_res
