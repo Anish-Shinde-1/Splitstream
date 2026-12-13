@@ -69,7 +69,8 @@ class TestMediaProbeEndpoints:
             "bits_per_pixel_frame": 0.122,
         }
 
-        with patch("src.api.routes.media.extract_video_metadata", return_value=mock_meta):
+        with patch("src.api.routes.media.extract_video_metadata", return_value=mock_meta), \
+             patch("src.api.routes.media.get_user_by_email", return_value={"subscription_tier": "premium"}):
             result = analyze_video_and_generate_recommendations(str(dummy_video))
 
             ladder = result["ladder_analysis"]
@@ -111,7 +112,8 @@ class TestMediaProbeEndpoints:
             "bits_per_pixel_frame": 0.09,
         }
 
-        with patch("src.api.routes.media.extract_video_metadata", return_value=mock_meta):
+        with patch("src.api.routes.media.extract_video_metadata", return_value=mock_meta), \
+             patch("src.api.routes.media.get_user_by_email", return_value={"subscription_tier": "premium"}):
             result = analyze_video_and_generate_recommendations(str(dummy_video))
 
             ladder = result["ladder_analysis"]
