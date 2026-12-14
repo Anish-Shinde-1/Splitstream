@@ -19,6 +19,9 @@ def test_media_probe_rejects_path_traversal():
     resp2 = client.post("/api/v1/media/probe", json={"local_path": "./src/core/config.py"})
     assert resp2.status_code == 403
 
+    resp_dir = client.post("/api/v1/media/probe", json={"local_path": "./storage/raw"})
+    assert resp_dir.status_code == 403
+
 
 def test_trigger_s3_rejects_invalid_job_id_and_s3_key():
     with patch("src.api.routes.jobs.get_user_by_email", return_value={"subscription_tier": "premium"}):
@@ -47,6 +50,47 @@ def test_trigger_s3_rejects_invalid_job_id_and_s3_key():
             },
         )
         assert traversal_key.status_code == 400
+
+        backslash_key = client.post(
+            "/api/v1/jobs/trigger-s3",
+            json={
+                "job_id": "job_12345_abcdef",
+                "s3_key": "raw\\job_12345_abcdef\\video.mp4",
+                "user_email": "alice@example.com",
+            },
+        )
+        assert backslash_key.status_code == 400
+
+        empty_obj = client.post(
+            "/api/v1/jobs/trigger-s3",
+            json={
+                "job_id": "job_12345_abcdef",
+                "s3_key": "raw/job_12345_abcdef/",
+                "user_email": "alice@example.com",
+            },
+        )
+        assert empty_obj.status_code == 400
+
+
+def test_request_upload_and_sample_do_not_require_client_job_id():
+    with patch("src.api.routes.jobs.get_user_by_email", return_value={"subscription_tier": "premium"}), \
+         patch("src.api.routes.jobs.generate_presigned_upload_url", return_value="https://s3.local/presigned"):
+        up = client.post(
+            "/api/v1/jobs/request-upload",
+            json={"filename": "clip.mp4", "user_email": "alice@example.com"},
+        )
+    assert up.status_code == 200
+    assert up.json()["job_id"].startswith("job_")
+
+    with patch("src.api.routes.jobs.get_user_by_email", return_value={"subscription_tier": "free"}), \
+         patch("src.api.routes.jobs.os.path.exists", return_value=True), \
+         patch("src.api.routes.jobs._run_scatter_background"):
+        sample = client.post(
+            "/api/v1/jobs/sample",
+            json={"user_email": "bob@example.com"},
+        )
+    assert sample.status_code == 200
+    assert sample.json()["job_id"].startswith("job_")
 
 
 def test_upload_generates_server_side_job_id():

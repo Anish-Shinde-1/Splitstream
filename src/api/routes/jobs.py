@@ -107,13 +107,6 @@ async def request_s3_upload(payload: RequestUploadPayload):
         raise HTTPException(status_code=400, detail=f"User '{payload.user_email}' not found in database. Please log in.")
     verified_tier = user_record["subscription_tier"].lower()
 
-    if not re.fullmatch(r"job_\d+_[a-f0-9]+", payload.job_id or ""):
-        raise HTTPException(status_code=400, detail="Invalid job_id format.")
-    expected_prefix = f"raw/{payload.job_id}/"
-    normalized_key = payload.s3_key.replace("\\", "/")
-    if not normalized_key.startswith(expected_prefix) or ".." in normalized_key.split("/"):
-        raise HTTPException(status_code=400, detail=f"Invalid s3_key: must be confined to '{expected_prefix}'.")
-
     job_id = generate_job_id()
     clean_name = os.path.basename(payload.filename).replace(" ", "_")
     s3_key = f"raw/{job_id}/original_{clean_name}"
@@ -151,8 +144,12 @@ async def trigger_s3_job(payload: TriggerS3Payload, background_tasks: Background
     if not re.fullmatch(r"job_\d+_[a-f0-9]+", payload.job_id or ""):
         raise HTTPException(status_code=400, detail="Invalid job_id format.")
     expected_prefix = f"raw/{payload.job_id}/"
-    normalized_key = payload.s3_key.replace("\\", "/")
-    if not normalized_key.startswith(expected_prefix) or ".." in normalized_key.split("/"):
+    if (
+        "\\" in payload.s3_key
+        or not payload.s3_key.startswith(expected_prefix)
+        or payload.s3_key == expected_prefix
+        or ".." in payload.s3_key.split("/")
+    ):
         raise HTTPException(status_code=400, detail=f"Invalid s3_key: must be confined to '{expected_prefix}'.")
 
     background_tasks.add_task(
@@ -232,13 +229,6 @@ async def trigger_sample_benchmark(payload: SampleTriggerPayload, background_tas
     if not user_record:
         raise HTTPException(status_code=400, detail=f"User '{payload.user_email}' not found in database. Please log in.")
     verified_tier = user_record["subscription_tier"].lower()
-
-    if not re.fullmatch(r"job_\d+_[a-f0-9]+", payload.job_id or ""):
-        raise HTTPException(status_code=400, detail="Invalid job_id format.")
-    expected_prefix = f"raw/{payload.job_id}/"
-    normalized_key = payload.s3_key.replace("\\", "/")
-    if not normalized_key.startswith(expected_prefix) or ".." in normalized_key.split("/"):
-        raise HTTPException(status_code=400, detail=f"Invalid s3_key: must be confined to '{expected_prefix}'.")
 
     if not os.path.exists(RAW_VIDEO):
         raise HTTPException(status_code=404, detail=f"Benchmark sample video not found in root storage: '{RAW_VIDEO}'.")

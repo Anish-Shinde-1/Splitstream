@@ -177,7 +177,11 @@ async def probe_media(payload: ProbeRequest):
         elif payload.local_path:
             raw_root = os.path.realpath("./storage/raw")
             resolved_path = os.path.realpath(payload.local_path)
-            if os.path.commonpath([raw_root, resolved_path]) != raw_root:
+            try:
+                in_raw_root = os.path.commonpath([raw_root, resolved_path]) == raw_root
+            except ValueError:
+                in_raw_root = False
+            if not in_raw_root or resolved_path == raw_root:
                 raise HTTPException(status_code=403, detail="Access denied: local_path must reside inside storage/raw/.")
             if not os.path.exists(resolved_path):
                 raise HTTPException(status_code=404, detail=f"Local media file not found at: {payload.local_path}")
