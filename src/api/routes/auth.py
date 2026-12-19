@@ -1,11 +1,13 @@
 """
 SplitStream User Authentication & PostgreSQL SLA Tier Validation Routes.
-Guarantees all SLA entitlements are cryptographically and relationally validated
+Guarantees all SLA entitlements are relationally validated
 against PostgreSQL durable records, preventing client-side tier forging.
 """
 
+import os
+import secrets
 from typing import Optional
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Header
 from pydantic import BaseModel, EmailStr
 
 from src.core.database import get_user_by_email, get_all_users, upsert_user
@@ -70,10 +72,19 @@ async def login_user(payload: LoginRequest):
 
 
 @router.post("/tier")
-async def update_subscription_tier(payload: UpdateTierRequest):
+async def update_subscription_tier(
+    payload: UpdateTierRequest,
+    x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+):
     """
     Updates a user's SLA tier in PostgreSQL (e.g. upgrading to 'premium' or downgrading to 'free').
+    Requires X-Admin-Key matching ADMIN_API_KEY unless DEMO_MODE=true.
     """
+    demo_mode = os.getenv("DEMO_MODE", "false").strip().lower() == "true"
+    admin_key = os.getenv("ADMIN_API_KEY", "")
+    if not demo_mode:
+        if not admin_key or not x_admin_key or not secrets.compare_digest(x_admin_key, admin_key):
+            raise HTTPException(status_code=403, detail="Forbidden: valid X-Admin-Key required to modify SLA tier.")
     clean_email = payload.email.strip().lower()
     clean_tier = payload.get_tier()
     if clean_tier not in ("free", "premium"):

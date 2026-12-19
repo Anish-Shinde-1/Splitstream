@@ -9,6 +9,7 @@ Provides:
 """
 
 import os
+import re
 import asyncio
 import tempfile
 import shutil
@@ -140,6 +141,17 @@ async def trigger_s3_job(payload: TriggerS3Payload, background_tasks: Background
         raise HTTPException(status_code=400, detail=f"User '{payload.user_email}' not found in database. Please log in.")
     verified_tier = user_record["subscription_tier"].lower()
 
+    if not re.fullmatch(r"job_\d+_[a-f0-9]+", payload.job_id or ""):
+        raise HTTPException(status_code=400, detail="Invalid job_id format.")
+    expected_prefix = f"raw/{payload.job_id}/"
+    if (
+        "\\" in payload.s3_key
+        or not payload.s3_key.startswith(expected_prefix)
+        or payload.s3_key == expected_prefix
+        or ".." in payload.s3_key.split("/")
+    ):
+        raise HTTPException(status_code=400, detail=f"Invalid s3_key: must be confined to '{expected_prefix}'.")
+
     background_tasks.add_task(
         _run_scatter_background,
         s3_key=payload.s3_key,
@@ -177,7 +189,7 @@ async def upload_direct(
         raise HTTPException(status_code=400, detail=f"User '{user_email}' not found in database. Please log in.")
     verified_tier = user_record["subscription_tier"].lower()
 
-    actual_job_id = job_id or generate_job_id()
+    actual_job_id = generate_job_id()
     clean_name = os.path.basename(file.filename or "uploaded_video.mp4").replace(" ", "_")
     temp_dir = tempfile.mkdtemp(prefix=f"splitstream_upload_{actual_job_id}_")
     temp_path = os.path.join(temp_dir, clean_name)
