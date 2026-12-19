@@ -19,6 +19,24 @@ from src.orchestration.supervisor import get_supervisor
 
 router = APIRouter(prefix="/api/v1/system", tags=["Telemetry"])
 
+SPOT_HOURLY_RATE_USD = 0.051
+ONDEMAND_HOURLY_RATE_USD = 0.170
+
+
+def compute_cost_savings_percent(
+    spot_seconds: float,
+    ondemand_seconds: float,
+    spot_rate: float = SPOT_HOURLY_RATE_USD,
+    ondemand_rate: float = ONDEMAND_HOURLY_RATE_USD,
+) -> float:
+    """Computes Spot vs. all-On-Demand cost savings % from recorded compute-seconds."""
+    total_seconds = max(0.0, spot_seconds) + max(0.0, ondemand_seconds)
+    if total_seconds <= 0.0 or ondemand_rate <= 0.0:
+        return 0.0
+    actual_cost = (max(0.0, spot_seconds) * spot_rate) + (max(0.0, ondemand_seconds) * ondemand_rate)
+    counterfactual_cost = total_seconds * ondemand_rate
+    return round(max(0.0, ((counterfactual_cost - actual_cost) / counterfactual_cost) * 100.0), 1)
+
 
 @router.get("/telemetry")
 async def get_system_telemetry():
@@ -52,6 +70,8 @@ async def get_system_telemetry():
     redis_ok = False
     p_preempt = 0.15
     total_preemptions = 0
+    spot_compute_sec = 0.0
+    ondemand_compute_sec = 0.0
     redis_info = {}
     try:
         r = get_redis_client(retries=1, delay=0.1)
@@ -59,6 +79,8 @@ async def get_system_telemetry():
             redis_ok = True
             total_preemptions = int(r.hget("system:chaos", "total_preemptions") or 0)
             total_chunks = int(r.hget("system:stats", "total_processed_chunks") or 1)
+            spot_compute_sec = float(r.hget("system:stats", "spot_compute_sec") or 0.0)
+            ondemand_compute_sec = float(r.hget("system:stats", "ondemand_compute_sec") or 0.0)
             p_preempt = round(min(0.9, total_preemptions / max(1, total_chunks)), 3)
             info = r.info("memory")
             redis_info = {
@@ -111,10 +133,10 @@ async def get_system_telemetry():
     est_drain_spot = round((q_free * avg_chunk_sec) / max(0.1, effective_spot_throughput), 2)
     est_drain_prem = round((q_prem * avg_chunk_sec) / max(1, active_od_workers), 2)
 
-    # 4. Instantaneous Cost Savings vs 100% On-Demand Baseline
-    # Spot is ~70% cheaper ($0.051/hr vs $0.170/hr on AWS c5.xlarge)
+    # 4. Realized Cost Savings vs 100% On-Demand Counterfactual
+    # Derived strictly from recorded Spot vs On-Demand compute-seconds (0.0 when no chunks have run).
     total_workers = active_spot_workers + active_od_workers
-    cost_savings_pct = round(((active_spot_workers * 0.70) / max(1, total_workers)) * 100, 1)
+    cost_savings_pct = compute_cost_savings_percent(spot_compute_sec, ondemand_compute_sec)
 
 
     return {

@@ -58,8 +58,15 @@ def record_chunk_complete(job_id: str, chunk_index: int, worker_id: str, duratio
     timing_key = f"job:{job_id}:timing"
 
     # 1. Idempotent chunk tracking via Redis Set (prevents duplicate redelivery inflation)
-    r.sadd(completed_set_key, str(chunk_index))
+    added = r.sadd(completed_set_key, str(chunk_index))
     r.expire(completed_set_key, JOB_TTL_SECONDS)
+    if added and duration is not None:
+        stat_field = "ondemand_compute_sec" if str(worker_id).upper().startswith("ONDEMAND") else "spot_compute_sec"
+        if hasattr(r, "hincrbyfloat"):
+            r.hincrbyfloat("system:stats", stat_field, float(duration))
+        else:
+            prev = float(r.hget("system:stats", stat_field) or 0.0)
+            r.hset("system:stats", stat_field, round(prev + float(duration), 4))
     completed_count = int(r.scard(completed_set_key))
     r.hset(job_key, "completed_chunks", completed_count)
 

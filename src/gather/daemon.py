@@ -63,11 +63,13 @@ def reduce_job(job_id: str, bucket: str = DEFAULT_BUCKET) -> bool:
 
     # 3. Pull Redis Timings & Execute COVT Profiling
     chunk_timings = get_all_chunk_timings(job_id)
+    raw_bppf = summary.get("bits_per_pixel_frame")
+    bppf = float(raw_bppf) if raw_bppf is not None else 0.08
     meta_info = {
-        "recommended_chunk_sec": summary.get("recommended_chunk_sec", 2),
-        "codec": "h264",
-        "bits_per_pixel_frame": 0.08,
-        "resolution": summary.get("resolution", "1920x1080"),
+        "recommended_chunk_sec": summary.get("recommended_chunk_sec") or 2,
+        "codec": summary.get("codec") or "h264",
+        "bits_per_pixel_frame": bppf,
+        "resolution": summary.get("resolution") or "1920x1080",
     }
     try:
         record_job_profile(job_id, meta_info, chunk_timings)
