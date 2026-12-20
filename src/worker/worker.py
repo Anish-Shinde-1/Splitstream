@@ -14,6 +14,7 @@ import pika
 
 from src.core.config import (
     DEFAULT_BUCKET,
+    FALLBACK_FPS,
     RABBITMQ_HOST,
     RABBITMQ_PORT,
     RABBITMQ_USER,
@@ -49,6 +50,11 @@ def create_callback(redis_client, heartbeat_interval: float = None):
         bucket = task.get("bucket", DEFAULT_BUCKET)
         s3_input_key = task.get("s3_input_key")
         targets = task.get("targets", {})
+        raw_fps = task.get("fps")
+        try:
+            task_fps = float(raw_fps) if raw_fps is not None and float(raw_fps) > 0 else FALLBACK_FPS
+        except (TypeError, ValueError):
+            task_fps = FALLBACK_FPS
 
         is_redelivered = getattr(method, "redelivered", False)
         if is_redelivered:
@@ -107,6 +113,7 @@ def create_callback(redis_client, heartbeat_interval: float = None):
                         targets=targets,
                         bucket_name=bucket,
                         worker_name=WORKER_NAME,
+                        fps=task_fps,
                     )
                     outcome["all_successful"] = all_ok
                     outcome["metrics"] = metrics

@@ -48,6 +48,7 @@ def dispatch_transcode_tasks(
     target_resolutions: list = None,
     quality_preset: str = "balanced",
     source_height: int = None,
+    source_fps: float = None,
 ):
     """
     Publishes persistent transcode tasks to RabbitMQ direct exchange with headers.
@@ -101,6 +102,8 @@ def dispatch_transcode_tasks(
             "routing_key": routing_key,
             "targets": targets_payload,
         }
+        if source_fps is not None and float(source_fps) > 0:
+            payload["fps"] = float(source_fps)
         channel.basic_publish(
             exchange=EXCHANGE_NAME,
             routing_key=routing_key,

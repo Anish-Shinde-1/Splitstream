@@ -78,3 +78,49 @@ def test_transcode_chunk_to_abr_logs_stderr_on_failure(tmp_path, capsys):
 
     assert ok is False and metrics == []
     assert "Invalid data found when processing input" in capsys.readouterr().out
+
+
+def test_dispatcher_publishes_source_fps_and_worker_forwards_to_transcoder():
+    import json
+    from types import SimpleNamespace
+    import src.scatter.dispatcher as disp_mod
+    import src.worker.worker as worker_mod
+
+    published = []
+    mock_ch = MagicMock()
+    mock_ch.basic_publish.side_effect = lambda **kw: published.append(json.loads(kw["body"]))
+    mock_conn = MagicMock()
+    mock_conn.channel.return_value = mock_ch
+
+    with patch.object(disp_mod, "get_rabbitmq_connection", return_value=mock_conn), \
+         patch.object(disp_mod, "setup_queue_topology"):
+        disp_mod.dispatch_transcode_tasks(
+            job_id="job_fps",
+            chunk_files=["chunk_000.mp4"],
+            total_chunks=1,
+            sla_tier="premium",
+            routing_key="transcode.premium",
+            target_resolutions=["720p"],
+            source_fps=24.0,
+        )
+
+    assert len(published) == 1
+    assert published[0]["fps"] == 24.0
+
+    ch = MagicMock()
+    method = SimpleNamespace(delivery_tag=9, routing_key="transcode.premium", redelivered=False)
+    captured_fps = []
+
+    def fake_transcode(**kwargs):
+        captured_fps.append(kwargs["fps"])
+        return True, []
+
+    cb = worker_mod.create_callback(redis_client=MagicMock(), heartbeat_interval=0.05)
+    with patch.object(worker_mod, "should_trigger_preemption", return_value=False), \
+         patch.object(worker_mod, "download_file"), \
+         patch.object(worker_mod, "transcode_chunk_to_abr", side_effect=fake_transcode), \
+         patch.object(worker_mod, "record_chunk_complete", return_value=(1, True)):
+        cb(ch, method, SimpleNamespace(), json.dumps(published[0]).encode("utf-8"))
+
+    assert captured_fps == [24.0]
+    ch.basic_ack.assert_called_once_with(delivery_tag=9)
