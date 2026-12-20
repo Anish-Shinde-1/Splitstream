@@ -449,7 +449,7 @@
             </span>
             <h3 class="card-title">Cluster Telemetry</h3>
           </div>
-          <span class="telemetry-live-pill">LIVE 5s</span>
+          <span class="telemetry-live-pill">LIVE</span>
         </div>
 
         <div class="telemetry-metrics-list">
@@ -461,10 +461,10 @@
                 <span class="metric-label">Worker Capacity Allocation</span>
                 <span class="metric-expl">Active workers partitioned by execution tier</span>
               </div>
-              <span class="metric-val" id="metricWorkerRatio">2 Spot · 2 On-Demand</span>
+              <span class="metric-val" id="metricWorkerRatio">0 Spot · 0 On-Demand</span>
             </div>
             <div class="mini-bar-track">
-              <div class="mini-bar-fill fill-spot" id="metricSpotBar" style="width: 50%;"></div>
+              <div class="mini-bar-fill fill-spot" id="metricSpotBar" style="width: 0%;"></div>
             </div>
           </div>
 
@@ -487,12 +487,12 @@
             <div class="metric-info">
               <div>
                 <span class="metric-label">Spot Eviction Probability</span>
-                <span class="metric-expl">Simulated node interruption (re-queued to RMQ)</span>
+                <span class="metric-expl">Observed node interruption rate (re-queued to RMQ)</span>
               </div>
-              <span class="metric-val text-amber" id="metricPreemptRate">15.0% P(evict)</span>
+              <span class="metric-val text-amber" id="metricPreemptRate">0.0% P(evict)</span>
             </div>
             <div class="mini-bar-track">
-              <div class="mini-bar-fill fill-amber" id="metricPreemptBar" style="width: 15%;"></div>
+              <div class="mini-bar-fill fill-amber" id="metricPreemptBar" style="width: 0%;"></div>
             </div>
           </div>
 
@@ -503,7 +503,7 @@
                 <span class="metric-label">Infrastructure Cost Arbitrage</span>
                 <span class="metric-expl">Spot discount vs 100% On-Demand baseline</span>
               </div>
-              <span class="metric-val text-emerald" id="metricCostSavings">50.0% SAVINGS</span>
+              <span class="metric-val text-emerald" id="metricCostSavings">0.0% SAVINGS</span>
             </div>
             <p class="metric-subtext">AWS c5.xlarge: $0.051/hr Spot vs $0.170/hr On-Demand</p>
           </div>
@@ -618,8 +618,8 @@
   <!-- Video.js HTML5 Player Library (Vanilla JS CDN) -->
   <script src="https://vjs.zencdn.net/8.10.0/video.min.js"></script>
 
-  <!-- Client Application Script -->
-  <script src="/static/app.js"></script>
+  <!-- Client Application Script (Native ES Modules) -->
+  <script type="module" src="/static/app.js"></script>
 </body>
 
 </html>
