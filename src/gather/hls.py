@@ -125,7 +125,7 @@ def build_and_upload_hls_package(
             # Segment continuous MP4 into monotonic, sample-accurate HLS
             segment_pattern = os.path.join(res_dir, "segment_%03d.ts")
             cmd = [
-                "ffmpeg", "-y", "-i", local_mp4,
+                "ffmpeg", "-y", "-protocol_whitelist", "file,pipe", "-i", local_mp4,
                 "-c", "copy",
                 "-hls_time", str(chunk_sec),
                 "-hls_list_size", "0",

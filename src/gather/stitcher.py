@@ -71,7 +71,7 @@ def stitch_rendition(
 
     tmp_output_mp4 = os.path.join(res_tmp_dir, f"final_output_{resolution}.mp4")
     cmd = [
-        "ffmpeg", "-y", "-f", "concat", "-safe", "0",
+        "ffmpeg", "-y", "-protocol_whitelist", "file,pipe", "-f", "concat", "-safe", "0",
         "-i", list_file_path, "-c", "copy",
         "-bsf:a", "aac_adtstoasc", tmp_output_mp4,
     ]
