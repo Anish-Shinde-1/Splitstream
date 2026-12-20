@@ -241,7 +241,7 @@ def get_job_summary(job_id: str, retries: int = 5, delay: float = 2.0) -> dict:
                 """
                 SELECT j.job_id, j.status, j.processing_mode, j.sla_tier, j.total_processing_time,
                        j.output_s3_prefix, u.email as user_email,
-                       m.duration, m.resolution, m.codec, m.bits_per_pixel_frame,
+                       m.duration, m.resolution, m.codec, m.fps, m.bits_per_pixel_frame,
                        m.bitrate, m.compute_score, m.recommended_chunk_sec
                 FROM video_jobs j
                 LEFT JOIN users u ON j.user_id = u.user_id
