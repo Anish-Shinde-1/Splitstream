@@ -9,7 +9,7 @@ Implements empirical performance profiling (Chen et al., 2017; Jokhio et al., 20
 """
 
 from psycopg2.extras import RealDictCursor
-from src.core.database import get_db_connection
+from src.core.database import db_connection
 
 PROFILING_TABLE_DDL = """
 CREATE TABLE IF NOT EXISTS transcode_profiles (
@@ -30,13 +30,10 @@ CREATE TABLE IF NOT EXISTS transcode_profiles (
 
 def init_profiling_table():
     """Ensures transcode_profiles table exists in PostgreSQL."""
-    conn = get_db_connection()
-    try:
+    with db_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(PROFILING_TABLE_DDL)
             conn.commit()
-    finally:
-        conn.close()
 
 
 def get_bppf_bucket(bppf: float) -> str:
@@ -78,8 +75,7 @@ def record_job_profile(job_id: str, metadata: dict, chunk_timings: dict):
     sample_speedup = chunk_sec / sample_avg_time if sample_avg_time > 0 else 1.0
     sample_count = len(durations)
 
-    conn = get_db_connection()
-    try:
+    with db_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -103,8 +99,6 @@ def record_job_profile(job_id: str, metadata: dict, chunk_timings: dict):
                 ),
             )
             conn.commit()
-    finally:
-        conn.close()
 
     print(f" [PROFILER] [OK] Calibrated {resolution} ({codec}, {bucket} BPPF): TTF={sample_ttf:.2f}, Avg Chunk Time={sample_avg_time:.2f}s", flush=True)
 
@@ -115,29 +109,23 @@ def get_expected_chunk_duration(resolution: str = "1920x1080", codec: str = "h26
     Returns expected chunk transcode duration in seconds.
     """
     bucket = get_bppf_bucket(bppf)
-    conn = None
     try:
-        conn = get_db_connection(retries=1, delay=0.5)
-        with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute(
-                """
-                SELECT avg_processing_time, transcoding_time_factor
-                FROM transcode_profiles
-                WHERE resolution = %s AND codec = %s AND bppf_bucket = %s;
-                """,
-                (resolution, codec.lower(), bucket),
-            )
-            row = cur.fetchone()
-            if row:
-                return float(row["avg_processing_time"])
+        with db_connection(retries=1, delay=0.5) as conn:
+            if conn:
+                with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                    cur.execute(
+                        """
+                        SELECT avg_processing_time, transcoding_time_factor
+                        FROM transcode_profiles
+                        WHERE resolution = %s AND codec = %s AND bppf_bucket = %s;
+                        """,
+                        (resolution, codec.lower(), bucket),
+                    )
+                    row = cur.fetchone()
+                    if row:
+                        return float(row["avg_processing_time"])
     except Exception:
         pass
-    finally:
-        if conn:
-            try:
-                conn.close()
-            except Exception:
-                pass
 
     # Empirical fallback if cold cache
     if "3840" in resolution or "2160" in resolution:
