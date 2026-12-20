@@ -167,3 +167,45 @@ def test_ffmpeg_and_ffprobe_enforce_protocol_whitelist(tmp_path):
         assert cmd[idx + 1] == "file,pipe"
         if "-i" in cmd:
             assert idx < cmd.index("-i")
+
+
+def test_gather_stitcher_and_hls_enforce_protocol_whitelist(tmp_path):
+    captured = []
+
+    class FakeResult:
+        returncode = 0
+
+    def fake_run(cmd, *args, **kwargs):
+        captured.append(cmd)
+        out_path = cmd[-1]
+        os.makedirs(os.path.dirname(out_path), exist_ok=True)
+        with open(out_path, "wb") as f:
+            f.write(b"fake-media")
+        return FakeResult()
+
+    from src.gather.stitcher import stitch_rendition
+    from src.gather.hls import build_and_upload_hls_package
+
+    final_dir = tmp_path / "final"
+    final_dir.mkdir()
+    (final_dir / "final_output_720p.mp4").write_bytes(b"fake-mp4")
+
+    with patch("src.gather.stitcher.list_objects", return_value=["processed/j1/720p/out_chunk_000.ts"]), \
+         patch("src.gather.stitcher.download_file", side_effect=lambda k, p, **kw: open(p, "wb").write(b"ts")), \
+         patch("src.gather.stitcher.upload_file"), \
+         patch("src.gather.hls.upload_file"), \
+         patch("subprocess.run", side_effect=fake_run):
+        ok, _ = stitch_rendition("j1", "720p", str(tmp_path / "work"), str(final_dir), expected_chunks=1)
+        assert ok is True
+        build_and_upload_hls_package(
+            job_id="j1",
+            segments_by_res={"720p": ["out_chunk_000.ts"]},
+            local_output_dir=str(final_dir / "hls"),
+            local_final_dir=str(final_dir),
+        )
+
+    assert len(captured) == 2
+    for cmd in captured:
+        idx = cmd.index("-protocol_whitelist")
+        assert cmd[idx + 1] == "file,pipe"
+        assert idx < cmd.index("-i")
