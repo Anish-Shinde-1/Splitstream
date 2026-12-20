@@ -29,6 +29,44 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
 
+def compute_spot_preemption_rate(r) -> float:
+    """
+    Calculates Spot preemption rate from Redis telemetry using Spot-only chunk completions
+    (falling back to total_processed_chunks only when spot_processed_chunks is absent).
+    Returns 0.0 until at least one chunk has been processed.
+    """
+    try:
+        total_preempts = int(r.hget("system:chaos", "total_preemptions") or 0)
+        raw_spot_chunks = r.hget("system:stats", "spot_processed_chunks")
+        if raw_spot_chunks is not None:
+            denominator = int(raw_spot_chunks)
+        else:
+            denominator = int(r.hget("system:stats", "total_processed_chunks") or 0)
+        if denominator <= 0:
+            return 0.0
+        return round(min(0.9, total_preempts / denominator), 3)
+    except Exception:
+        return 0.15
+
+
+def has_active_processing_jobs(r) -> bool:
+    """Returns True if any top-level job hash in Redis is still in 'processing' status."""
+    if not hasattr(r, "scan_iter"):
+        return False
+    try:
+        for raw_key in r.scan_iter(match="job:*"):
+            key = raw_key.decode("utf-8") if isinstance(raw_key, bytes) else str(raw_key)
+            if key.count(":") != 1:
+                continue
+            raw_status = r.hget(key, "status")
+            status = raw_status.decode("utf-8") if isinstance(raw_status, bytes) else raw_status
+            if status == "processing":
+                return True
+    except Exception:
+        return False
+    return False
+
+
 class RemedialProvisioner:
     """Predictive Queue-Depth and QoS Provisioning Engine."""
 
@@ -39,15 +77,8 @@ class RemedialProvisioner:
         self.idle_cycles = 0
 
     def get_preemption_rate(self, r):
-        """Calculates rolling preemption probability from Redis telemetry."""
-        try:
-            total_preempts = int(r.hget("system:chaos", "total_preemptions") or 0)
-            total_chunks = int(r.hget("system:stats", "total_processed_chunks") or 0)
-            if total_chunks <= 0:
-                return 0.0
-            return min(0.9, total_preempts / total_chunks)
-        except Exception:
-            return 0.15
+        """Calculates Spot preemption probability from Redis telemetry."""
+        return compute_spot_preemption_rate(r)
 
     def reconcile_worker_counts(self):
         """Reconciles in-memory worker counts against live running Docker containers."""
@@ -59,9 +90,7 @@ class RemedialProvisioner:
             if res.returncode != 0:
                 return
             names = [line.strip() for line in res.stdout.splitlines() if line.strip()]
-            if not names:
-                return
-            self.current_spot_workers = sum(1 for n in names if "worker-spot" in n) or MIN_SPOT_WORKERS
+            self.current_spot_workers = sum(1 for n in names if "worker-spot" in n)
             self.current_overflow_workers = sum(1 for n in names if "worker-ondemand-overflow" in n)
             self.current_od_workers = sum(
                 1 for n in names if "worker-ondemand" in n and "overflow" not in n
@@ -135,6 +164,9 @@ class RemedialProvisioner:
                         self.current_overflow_workers = emergency_overflow
 
         elif q_free == 0 and q_prem == 0:
+            if has_active_processing_jobs(r):
+                self.idle_cycles = 0
+                return
             self.idle_cycles += 1
             # Scale down after 6 consecutive idle cycles (30s)
             if self.idle_cycles >= 6:
