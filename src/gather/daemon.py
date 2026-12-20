@@ -125,12 +125,22 @@ def reduce_job(job_id: str, bucket: str = DEFAULT_BUCKET) -> bool:
     # 5. Mark Completed & Broadcast Completion Event via Redis
     r = get_redis_client()
     mark_job_completed(job_id, client=r)
+    final_renditions = [
+        {
+            "resolution": res,
+            "url": f"/api/v1/jobs/{job_id}/final/final_output_{res}.mp4",
+            "s3_key": f"final/{job_id}/final_output_{res}.mp4",
+        }
+        for res in segments_by_res.keys()
+    ]
     event_payload = json.dumps({
         "event": "job_completed",
         "job_id": job_id,
         "processing_time": total_processing_time,
-        "hls_master_url": hls_result["master_url"],
+        "hls_master_url": f"/api/v1/jobs/{job_id}/hls/master.m3u8",
+        "hls_master_s3_url": hls_result["master_url"],
         "merged_renditions": merged_count,
+        "final_renditions": final_renditions,
     })
     r.publish(f"job_events:{job_id}", event_payload)
 
