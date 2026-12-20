@@ -21,7 +21,7 @@ def transcode_rendition(
     Executes FFmpeg single-rendition transcode for an ABR ladder tier into MPEG-TS (.ts).
     """
     cmd = [
-        "ffmpeg", "-y", "-fflags", "+genpts", "-i", local_input,
+        "ffmpeg", "-y", "-protocol_whitelist", "file,pipe", "-fflags", "+genpts", "-i", local_input,
         "-vf", f"scale={resolution},fps={fps}",
         "-c:v", "libx264", "-preset", "fast", "-crf", str(crf),
         "-video_track_timescale", "90000",
