@@ -200,9 +200,11 @@ def get_object_stream(
     if range_header:
         params["Range"] = range_header
     response = s3.get_object(**params)
+    body = response["Body"]
     content_range = response.get("ContentRange")
     return {
-        "stream": _iter_body_chunks(response["Body"], chunk_size=chunk_size),
+        "stream": _iter_body_chunks(body, chunk_size=chunk_size),
+        "close": body.close if hasattr(body, "close") else (lambda: None),
         "content_length": response.get("ContentLength"),
         "content_range": content_range,
         "content_type": response.get("ContentType"),
