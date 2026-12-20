@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from src.core.config import REDIS_HOST, REDIS_PORT, DEFAULT_BUCKET
 from src.core.redis_state import get_redis_client, get_all_chunk_timings, get_job_progress, mark_job_completed
-from src.core.database import complete_job_rollup, get_db_connection, get_job_summary
+from src.core.database import complete_job_rollup, get_db_connection, get_job_summary, release_db_connection
 from src.gather.stitcher import stitch_all_renditions
 from src.gather.hls import build_and_upload_hls_package
 from src.gather.profiler import record_job_profile
@@ -121,13 +121,17 @@ def mark_job_failed(job_id: str, error: str, redis_client=None):
                 cur.execute("UPDATE video_jobs SET status = 'failed' WHERE job_id = %s;", (job_id,))
                 conn.commit()
     except Exception as db_err:
-        print(f" [!] Error marking job '{job_id}' failed in PostgreSQL: {db_err}", flush=True)
-    finally:
-        if conn:
+        if conn is not None:
             try:
-                conn.close()
+                conn.rollback()
             except Exception:
                 pass
+        print(f" [!] Error marking job '{job_id}' failed in PostgreSQL: {db_err}", flush=True)
+    finally:
+        try:
+            release_db_connection(conn)
+        except Exception:
+            pass
 
 
 def _run_reduce_with_lock(job_id: str, r, lock_key: str, bucket: str = DEFAULT_BUCKET) -> bool:
