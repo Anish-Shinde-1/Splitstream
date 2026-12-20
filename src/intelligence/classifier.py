@@ -3,7 +3,7 @@ SplitStream Decision Engine Machine Learning Pipeline.
 
 Trains and evaluates Random Forest models on empirical video transcode datasets:
 1. Processing Mode Classifier (monolithic_direct vs micro_chunk_scatter)
-2. Optimal Chunk Duration Classifier (2s vs 5s vs 10s)
+2. Optimal Chunk Duration Classifier (2s vs 4s vs 6s)
 3. Compute Workload Intensity Regressor (compute_score: 1.0 - 10.0)
 
 Exports serialized model bundle to models/decision_engine.joblib.
@@ -41,6 +41,15 @@ FEATURE_NUMERIC = [
     "file_size_mb",
     "bits_per_pixel_frame",
 ]
+ALLOWED_CHUNK_SECS = (2, 4, 6)
+
+
+def normalize_chunk_sec(chunk_sec: int) -> int:
+    """Maps any chunk duration to the nearest allowed SplitStream GOP size in {2, 4, 6}s."""
+    val = int(chunk_sec)
+    return min(ALLOWED_CHUNK_SECS, key=lambda c: (abs(c - val), c))
+
+
 CODEC_MAP = {"h264": 0, "hevc": 1, "vp9": 2, "av1": 3}
 
 
@@ -176,7 +185,7 @@ class DecisionEngine:
         is_scatter = self.bundle["clf_mode"].predict(df_row)[0] == 1
         processing_mode = "micro_chunk_scatter" if is_scatter else "monolithic_direct"
 
-        recommended_chunk_sec = int(self.bundle["clf_chunk"].predict(df_row)[0])
+        recommended_chunk_sec = normalize_chunk_sec(int(self.bundle["clf_chunk"].predict(df_row)[0]))
         compute_score = round(float(self.bundle["reg_score"].predict(df_row)[0]), 2)
 
         tier = user_tier.lower()
