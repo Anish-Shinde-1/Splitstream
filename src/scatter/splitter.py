@@ -205,6 +205,7 @@ def _execute_scatter_pipeline(
             target_resolutions=target_resolutions,
             quality_preset=quality_preset,
             source_height=metadata.get("height"),
+            source_fps=metadata.get("fps"),
         )
 
     print("\n==================================================")
