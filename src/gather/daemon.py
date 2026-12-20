@@ -9,6 +9,7 @@ import os
 import sys
 import json
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 from src.core.config import REDIS_HOST, REDIS_PORT, DEFAULT_BUCKET
@@ -17,6 +18,11 @@ from src.core.database import complete_job_rollup, get_db_connection, get_job_su
 from src.gather.stitcher import stitch_all_renditions
 from src.gather.hls import build_and_upload_hls_package
 from src.gather.profiler import record_job_profile
+
+_RELEASE_LOCK_LUA = (
+    "if redis.call('GET', KEYS[1]) == ARGV[1] then "
+    "return redis.call('DEL', KEYS[1]) else return 0 end"
+)
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -29,21 +35,26 @@ def reduce_job(job_id: str, bucket: str = DEFAULT_BUCKET) -> bool:
     print(f"\n==================================================", flush=True)
     print(f"   [GATHER-DAEMON] REDUCING JOB: {job_id}         ", flush=True)
     print(f"==================================================", flush=True)
-    start_time = time.time()
+    gather_start_time = time.time()
 
     local_final_dir = os.path.abspath(f"./storage/final/{job_id}")
     r = get_redis_client()
     progress = get_job_progress(job_id, client=r) or {}
     summary = get_job_summary(job_id) or {}
     expected_chunks = int(progress.get("total_chunks") or summary.get("chunks_count") or summary.get("total_chunks") or 0) or None
+    target_resolutions = progress.get("target_resolutions")
 
     # 1. Stitch all ABR MP4 renditions from S3 chunks
-    merged_count, segments_by_res = stitch_all_renditions(
-        job_id=job_id,
-        local_final_dir=local_final_dir,
-        bucket_name=bucket,
-        expected_chunks=expected_chunks,
-    )
+    stitch_kwargs = {
+        "job_id": job_id,
+        "local_final_dir": local_final_dir,
+        "bucket_name": bucket,
+        "expected_chunks": expected_chunks,
+    }
+    if target_resolutions:
+        stitch_kwargs["resolutions"] = target_resolutions
+        stitch_kwargs["require_all_resolutions"] = True
+    merged_count, segments_by_res = stitch_all_renditions(**stitch_kwargs)
     if merged_count == 0:
         print(f" [X] [GATHER-DAEMON] Refusing to mark {job_id} completed: no complete renditions stitched.", flush=True)
         return False
@@ -60,7 +71,12 @@ def reduce_job(job_id: str, bucket: str = DEFAULT_BUCKET) -> bool:
     )
     print(f" [OK] HLS Master Playlist -> {hls_result['master_url']}", flush=True)
 
-    total_processing_time = round(time.time() - start_time, 2)
+    raw_job_start = progress.get("start_time")
+    try:
+        job_start_time = float(raw_job_start) if raw_job_start is not None else gather_start_time
+    except (TypeError, ValueError):
+        job_start_time = gather_start_time
+    total_processing_time = round(max(0.0, time.time() - job_start_time), 2)
 
     # 3. Pull Redis Timings & Execute COVT Profiling
     chunk_timings = get_all_chunk_timings(job_id)
@@ -134,8 +150,27 @@ def mark_job_failed(job_id: str, error: str, redis_client=None):
             pass
 
 
-def _run_reduce_with_lock(job_id: str, r, lock_key: str, bucket: str = DEFAULT_BUCKET) -> bool:
-    """Runs reduce_job(), marks failure when unsuccessful, and always releases the gather lock."""
+def _release_gather_lock(r, lock_key: str, lock_token: str = None):
+    """Releases lock_key only if it is still owned by lock_token (or unconditionally if no token)."""
+    if lock_token is not None:
+        if callable(getattr(r, "eval", None)):
+            r.eval(_RELEASE_LOCK_LUA, 1, lock_key, lock_token)
+            return
+        if callable(getattr(r, "get", None)):
+            if r.get(lock_key) == lock_token:
+                r.delete(lock_key)
+            return
+    r.delete(lock_key)
+
+
+def _run_reduce_with_lock(
+    job_id: str,
+    r,
+    lock_key: str,
+    bucket: str = DEFAULT_BUCKET,
+    lock_token: str = None,
+) -> bool:
+    """Runs reduce_job(), marks failure when unsuccessful, and safely releases the gather lock."""
     try:
         ok = reduce_job(job_id, bucket=bucket)
         if not ok:
@@ -150,7 +185,7 @@ def _run_reduce_with_lock(job_id: str, r, lock_key: str, bucket: str = DEFAULT_B
         return False
     finally:
         try:
-            r.delete(lock_key)
+            _release_gather_lock(r, lock_key, lock_token=lock_token)
         except Exception as unlock_err:
             print(f" [!] Error releasing lock '{lock_key}': {unlock_err}", flush=True)
 
@@ -170,9 +205,10 @@ def reconcile_stalled_jobs(r, executor, bucket: str = DEFAULT_BUCKET) -> list[st
         lock_key = f"gather_lock:{job_id}"
         if r.exists(lock_key):
             continue
-        if r.set(lock_key, "locked", nx=True, ex=600):
+        lock_token = uuid.uuid4().hex
+        if r.set(lock_key, lock_token, nx=True, ex=600):
             print(f" [RECONCILER] Picked up stalled gathering job '{job_id}'.", flush=True)
-            executor.submit(_run_reduce_with_lock, job_id, r, lock_key, bucket)
+            executor.submit(_run_reduce_with_lock, job_id, r, lock_key, bucket, lock_token)
             dispatched.append(job_id)
     return dispatched
 
@@ -208,10 +244,11 @@ def start_daemon(max_workers: int = 4, reconcile_interval_sec: float = 15.0, sto
 
                 if job_id and is_complete:
                     lock_key = f"gather_lock:{job_id}"
-                    acquired = r.set(lock_key, "locked", nx=True, ex=600)
+                    lock_token = uuid.uuid4().hex
+                    acquired = r.set(lock_key, lock_token, nx=True, ex=600)
                     if acquired:
                         print(f"\n [EVENT] Received 100% completion event for job '{job_id}'! Triggering Gather...", flush=True)
-                        executor.submit(_run_reduce_with_lock, job_id, r, lock_key)
+                        executor.submit(_run_reduce_with_lock, job_id, r, lock_key, DEFAULT_BUCKET, lock_token)
 
             if (time.monotonic() - last_reconcile) >= reconcile_interval_sec:
                 try:

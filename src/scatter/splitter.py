@@ -23,7 +23,21 @@ from src.core.redis_state import init_job
 from src.intelligence.extractor import extract_video_metadata
 from src.intelligence.classifier import DecisionEngine, normalize_chunk_sec
 from src.scatter.slicer import slice_video
-from src.scatter.dispatcher import upload_chunks_to_s3, dispatch_transcode_tasks
+from src.scatter.dispatcher import ALL_TARGET_CONFIGS, upload_chunks_to_s3, dispatch_transcode_tasks
+
+
+def _resolve_target_resolutions(target_resolutions: list = None, source_height: int = None) -> list[str]:
+    """Computes the exact non-upscaled ABR resolution ladder that will be dispatched."""
+    candidates = target_resolutions or list(ALL_TARGET_CONFIGS.keys())
+    selected = []
+    for res_label in candidates:
+        cfg = ALL_TARGET_CONFIGS.get(res_label)
+        if not cfg:
+            continue
+        if source_height and cfg["height"] > source_height:
+            continue
+        selected.append(res_label)
+    return selected or ["180p"]
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -186,8 +200,18 @@ def _execute_scatter_pipeline(
             total_chunks = len(chunk_files)
             print(f" [OK] Sliced into {total_chunks} micro-chunks in {split_duration}s.")
 
+        resolved_resolutions = _resolve_target_resolutions(
+            target_resolutions=target_resolutions,
+            source_height=metadata.get("height"),
+        )
+
         # Initialize In-Memory Redis Atomic Tracker
-        init_job(job_id=job_id, total_chunks=total_chunks, recommended_chunk_sec=chunk_sec)
+        init_job(
+            job_id=job_id,
+            total_chunks=total_chunks,
+            recommended_chunk_sec=chunk_sec,
+            target_resolutions=resolved_resolutions,
+        )
         print(f" [OK] Initialized Redis atomic progress hash for job '{job_id}'.")
 
         # Upload raw chunks to S3
@@ -202,7 +226,7 @@ def _execute_scatter_pipeline(
             sla_tier=sla_tier,
             routing_key=routing_key,
             bucket_name=bucket_name,
-            target_resolutions=target_resolutions,
+            target_resolutions=resolved_resolutions,
             quality_preset=quality_preset,
             source_height=metadata.get("height"),
             source_fps=metadata.get("fps"),

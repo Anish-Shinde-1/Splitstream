@@ -28,6 +28,7 @@ def stitch_rendition(
     bucket_name: str = DEFAULT_BUCKET,
     expected_chunks: int = None,
     incomplete_out: list = None,
+    require_present: bool = False,
 ) -> tuple[bool, list]:
     """
     Stitches all available .ts chunks for a specific resolution into an MP4 rendition.
@@ -37,6 +38,13 @@ def stitch_rendition(
     s3_keys = list_objects(prefix=prefix, bucket_name=bucket_name)
     ts_keys = [k for k in s3_keys if k.endswith(".ts")]
     if not ts_keys:
+        if require_present:
+            print(
+                f" [X] [{job_id}] {resolution} missing: expected {expected_chunks or '?'} chunks but found 0",
+                flush=True,
+            )
+            if incomplete_out is not None:
+                incomplete_out.append(resolution)
         return False, []
 
     ts_keys.sort(key=lambda k: get_chunk_index(os.path.basename(k)))
@@ -99,9 +107,11 @@ def stitch_all_renditions(
     resolutions: list = None,
     bucket_name: str = DEFAULT_BUCKET,
     expected_chunks: int = None,
+    require_all_resolutions: bool = False,
 ) -> tuple[int, dict]:
     """
     Iterates over target resolutions, stitching MP4 renditions in an ephemeral scratch space.
+    When require_all_resolutions=True, every resolution in res_list must be complete.
     Returns (merged_count, segments_by_res_dict).
     """
     res_list = resolutions or RESOLUTIONS
@@ -120,6 +130,7 @@ def stitch_all_renditions(
                 bucket_name=bucket_name,
                 expected_chunks=expected_chunks,
                 incomplete_out=incomplete_resolutions,
+                require_present=require_all_resolutions,
             )
             if success:
                 merged_count += 1
