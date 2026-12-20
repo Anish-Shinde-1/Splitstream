@@ -10,8 +10,8 @@ Uploads all playlists to S3 under hls/{job_id}/.
 import os
 import re
 
-from src.core.config import DEFAULT_BUCKET, HLS_BANDWIDTH_MAP
-from src.core.storage import upload_file
+from src.core.config import DEFAULT_BUCKET, FALLBACK_FPS, HLS_BANDWIDTH_MAP
+from src.core.storage import download_file, upload_file
 
 
 def get_chunk_index(filename: str) -> int:
@@ -51,7 +51,11 @@ def generate_variant_playlist(ts_filenames: list, chunk_sec: float = 2.0, out_fi
     return content
 
 
-def generate_master_playlist(available_resolutions: list, out_filepath: str = None, fps: float = 30.0) -> str:
+def generate_master_playlist(
+    available_resolutions: list,
+    out_filepath: str = None,
+    fps: float = float(FALLBACK_FPS),
+) -> str:
     """
     Generates a master multivariant playlist (master.m3u8).
     """
@@ -85,6 +89,7 @@ def build_and_upload_hls_package(
     local_output_dir: str = None,
     local_final_dir: str = None,
     bucket_name: str = DEFAULT_BUCKET,
+    fps: float = float(FALLBACK_FPS),
 ) -> dict:
     """
     Generates continuous RFC 8216 HLS packages from stitched monolithic MP4 renditions
@@ -92,7 +97,6 @@ def build_and_upload_hls_package(
     Uploads all manifests and .ts segments to S3 under hls/{job_id}/.
     """
     import subprocess
-    from src.core.storage import get_object_bytes
 
     local_dir = local_output_dir or os.path.abspath(f"./storage/final/{job_id}/hls")
     os.makedirs(local_dir, exist_ok=True)
@@ -110,13 +114,16 @@ def build_and_upload_hls_package(
         os.makedirs(res_dir, exist_ok=True)
         playlist_path = os.path.join(res_dir, "index.m3u8")
 
-        # 1. Locate stitched monolithic MP4 (local or download from S3)
+        # 1. Locate stitched monolithic MP4 (local or stream-download from S3)
         local_mp4 = os.path.join(parent_final_dir, f"final_output_{res}.mp4")
         if not os.path.exists(local_mp4):
             try:
-                mp4_bytes = get_object_bytes(f"final/{job_id}/final_output_{res}.mp4", bucket_name=bucket_name)
-                with open(local_mp4, "wb") as f:
-                    f.write(mp4_bytes)
+                os.makedirs(parent_final_dir, exist_ok=True)
+                download_file(
+                    f"final/{job_id}/final_output_{res}.mp4",
+                    local_mp4,
+                    bucket_name=bucket_name,
+                )
             except Exception as e:
                 print(f" [HLS] Notice: Could not retrieve final_output_{res}.mp4: {e}", flush=True)
 
@@ -132,7 +139,7 @@ def build_and_upload_hls_package(
                 "-hls_segment_filename", segment_pattern,
                 playlist_path,
             ]
-            res_code = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            res_code = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
             if res_code.returncode == 0 and os.path.exists(playlist_path):
                 hls_success = True
                 # Upload all generated .ts segments and index.m3u8
@@ -143,6 +150,12 @@ def build_and_upload_hls_package(
                         upload_file(item_path, s3_key, bucket_name=bucket_name)
                         uploaded_keys.append(s3_key)
                 print(f" [OK] Continuous HLS package uploaded for {res} -> s3://{bucket_name}/hls/{job_id}/{res}/index.m3u8", flush=True)
+            elif res_code.returncode != 0:
+                err_tail = (getattr(res_code, "stderr", "") or "").strip()[-500:]
+                print(
+                    f" [HLS] [!] FFmpeg HLS segmentation failed for {res} (rc={res_code.returncode}): {err_tail}",
+                    flush=True,
+                )
 
         if not hls_success:
             # Fallback: Generate variant playlist referencing chunk files with discontinuity tags
@@ -170,7 +183,7 @@ def build_and_upload_hls_package(
 
     # Master Playlist
     master_path = os.path.join(local_dir, "master.m3u8")
-    generate_master_playlist(available_res, out_filepath=master_path)
+    generate_master_playlist(available_res, out_filepath=master_path, fps=fps)
     s3_master_key = f"hls/{job_id}/master.m3u8"
     upload_file(master_path, s3_master_key, bucket_name=bucket_name)
     uploaded_keys.append(s3_master_key)

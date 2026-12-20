@@ -12,7 +12,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
-from src.core.config import REDIS_HOST, REDIS_PORT, DEFAULT_BUCKET
+from src.core.config import REDIS_HOST, REDIS_PORT, DEFAULT_BUCKET, FALLBACK_FPS
 from src.core.redis_state import get_redis_client, get_all_chunk_timings, get_job_progress, mark_job_completed
 from src.core.database import complete_job_rollup, get_db_connection, get_job_summary, release_db_connection
 from src.gather.stitcher import stitch_all_renditions
@@ -26,6 +26,15 @@ _RELEASE_LOCK_LUA = (
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
+
+
+def _positive_float(value, default: float) -> float:
+    """Parses value as a positive float, returning default if missing or invalid."""
+    try:
+        parsed = float(value)
+        return parsed if parsed > 0 else default
+    except (TypeError, ValueError):
+        return default
 
 
 def reduce_job(job_id: str, bucket: str = DEFAULT_BUCKET) -> bool:
@@ -59,12 +68,22 @@ def reduce_job(job_id: str, bucket: str = DEFAULT_BUCKET) -> bool:
         print(f" [X] [GATHER-DAEMON] Refusing to mark {job_id} completed: no complete renditions stitched.", flush=True)
         return False
 
+    hls_chunk_sec = _positive_float(
+        summary.get("recommended_chunk_sec") or progress.get("recommended_chunk_sec"),
+        2.0,
+    )
+    hls_fps = _positive_float(
+        summary.get("fps") or progress.get("fps"),
+        float(FALLBACK_FPS),
+    )
+
     # 2. Generate RFC 8216 HLS Playlists
     print(f"\n[GATHER-DAEMON] Generating Multi-Variant ABR HLS package...", flush=True)
     hls_result = build_and_upload_hls_package(
         job_id=job_id,
         segments_by_res=segments_by_res,
-        chunk_sec=2.0,
+        chunk_sec=hls_chunk_sec,
+        fps=hls_fps,
         local_output_dir=os.path.join(local_final_dir, "hls"),
         local_final_dir=local_final_dir,
         bucket_name=bucket,
