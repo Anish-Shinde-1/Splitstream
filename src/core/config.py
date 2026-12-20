@@ -54,12 +54,15 @@ POSTGRES_DB = os.getenv("POSTGRES_DB", "splitstream_db")
 # ---------------------------------------------------------------------------
 RESOLUTIONS = ["1080p", "720p", "480p", "240p", "180p"]
 
+DEFAULT_GOP_SEC = 2
+FALLBACK_FPS = 30
+
 ABR_TARGETS = {
-    "1080p": {"res": "1920x1080", "crf": "21", "fps": 30},
-    "720p":  {"res": "1280x720",  "crf": "23", "fps": 30},
-    "480p":  {"res": "856x480",   "crf": "25", "fps": 30},
-    "240p":  {"res": "432x240",   "crf": "28", "fps": 30},
-    "180p":  {"res": "320x180",   "crf": "30", "fps": 30},
+    "1080p": {"res": "1920x1080", "crf": "21", "fps": 30, "maxrate": "5000k", "bufsize": "10000k"},
+    "720p":  {"res": "1280x720",  "crf": "23", "fps": 30, "maxrate": "2800k", "bufsize": "5600k"},
+    "480p":  {"res": "856x480",   "crf": "25", "fps": 30, "maxrate": "1400k", "bufsize": "2800k"},
+    "240p":  {"res": "432x240",   "crf": "28", "fps": 30, "maxrate": "800k",  "bufsize": "1600k"},
+    "180p":  {"res": "320x180",   "crf": "30", "fps": 30, "maxrate": "400k",  "bufsize": "800k"},
 }
 
 HLS_BANDWIDTH_MAP = {
