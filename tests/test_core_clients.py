@@ -73,3 +73,81 @@ def test_complete_job_rollup_upserts_chunks_and_init_sql_has_unique_constraint()
     assert "ON CONFLICT (job_id, chunk_number) DO UPDATE" in sql
     schema = (Path(__file__).resolve().parent.parent / "src" / "deploy" / "init.sql").read_text(encoding="utf-8")
     assert "UNIQUE (job_id, chunk_number)" in schema
+
+
+class _BoundedFakePool:
+    """Minimal bounded pool double that raises RuntimeError if connections leak instead of putconn()."""
+
+    def __init__(self, maxconn=2):
+        self.available = []
+        self.in_use = set()
+        self.maxconn = maxconn
+        self.created = 0
+        self.put_calls = 0
+
+    def getconn(self):
+        if self.available:
+            conn = self.available.pop()
+        elif self.created < self.maxconn:
+            conn = MagicMock()
+            conn.closed = 0
+            cur = MagicMock()
+            cur.fetchone.return_value = {"avg_processing_time": 9.5, "transcoding_time_factor": 1.2}
+            conn.cursor.return_value.__enter__.return_value = cur
+            self.created += 1
+        else:
+            raise RuntimeError("connection pool exhausted")
+        self.in_use.add(id(conn))
+        return conn
+
+    def putconn(self, conn, close=False):
+        self.put_calls += 1
+        self.in_use.discard(id(conn))
+        if not close:
+            self.available.append(conn)
+
+
+def test_db_connection_rolls_back_on_error_and_evicts_closed_connection():
+    fake_conn = MagicMock()
+    fake_conn.closed = 0
+    fake_pool = MagicMock()
+    fake_pool.getconn.return_value = fake_conn
+    db_mod._DB_POOL = fake_pool
+    try:
+        try:
+            with db_mod.db_connection():
+                raise ValueError("sql error")
+        except ValueError:
+            pass
+        fake_conn.rollback.assert_called_once()
+        fake_pool.putconn.assert_called_once_with(fake_conn)
+
+        fake_pool.putconn.reset_mock()
+        fake_conn.closed = 1
+        with db_mod.db_connection():
+            pass
+        fake_pool.putconn.assert_called_once_with(fake_conn, close=True)
+    finally:
+        db_mod._DB_POOL = None
+
+
+def test_profiler_and_daemon_return_pooled_connections_without_exhaustion():
+    import src.gather.profiler as profiler_mod
+    import src.gather.daemon as daemon_mod
+
+    bounded_pool = _BoundedFakePool(maxconn=2)
+    db_mod._DB_POOL = bounded_pool
+    fake_redis = MagicMock()
+    try:
+        for _ in range(5):
+            assert profiler_mod.get_expected_chunk_duration("1920x1080", "h264", 0.08) == 9.5
+        profiler_mod.record_job_profile(
+            "job_pool",
+            {"resolution": "1920x1080", "codec": "h264", "bits_per_pixel_frame": 0.08, "recommended_chunk_sec": 2},
+            {"chunk_0": {"duration": 3.0}},
+        )
+        daemon_mod.mark_job_failed("job_pool", "boom", redis_client=fake_redis)
+        assert bounded_pool.in_use == set()
+        assert bounded_pool.put_calls == 8
+    finally:
+        db_mod._DB_POOL = None
