@@ -1,5 +1,6 @@
 """Unit tests for real metadata propagation into COVT profiler and honest cost savings (#14)."""
 
+import inspect
 import os
 import sys
 from unittest.mock import MagicMock, patch
@@ -7,7 +8,7 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 import src.gather.daemon as daemon_mod
-from src.api.routes.telemetry import compute_cost_savings_percent
+from src.api.routes.telemetry import compute_cost_savings_percent, get_system_telemetry
 from src.core.redis_state import init_job, record_chunk_complete
 from tests.test_redis_state import FakeRedis
 
@@ -87,3 +88,7 @@ def test_reduce_job_handles_none_bits_per_pixel_frame_without_crashing():
     assert meta_arg["codec"] == "h264"
     assert meta_arg["bits_per_pixel_frame"] == 0.08
     assert meta_arg["recommended_chunk_sec"] == 2
+
+
+def test_get_system_telemetry_is_sync_def():
+    assert not inspect.iscoroutinefunction(get_system_telemetry)

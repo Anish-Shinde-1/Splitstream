@@ -39,7 +39,7 @@ def compute_cost_savings_percent(
 
 
 @router.get("/telemetry")
-async def get_system_telemetry():
+def get_system_telemetry():
     """
     Returns real-time cluster metrics including AMQP backlog depths,
     predictive drain latencies, and empirical Spot preemption rates.
