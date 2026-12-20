@@ -131,3 +131,39 @@ def test_auth_tier_requires_admin_key_unless_demo_mode(monkeypatch):
         )
     assert ok.status_code == 200
     assert ok.json()["subscription_tier"] == "premium"
+
+
+def test_ffmpeg_and_ffprobe_enforce_protocol_whitelist(tmp_path):
+    dummy_video = tmp_path / "input.mp4"
+    dummy_video.write_bytes(b"fake")
+    dummy_out = tmp_path / "out.ts"
+    dummy_out.write_bytes(b"fake")
+
+    captured = []
+
+    class FakeResult:
+        returncode = 0
+        stdout = '{"format": {"duration": "10.0", "size": "1000"}, "streams": [{"codec_type": "video", "width": 640, "height": 360, "r_frame_rate": "30/1", "codec_name": "h264"}]}'
+        stderr = ""
+
+    def fake_run(cmd, *args, **kwargs):
+        captured.append(cmd)
+        return FakeResult()
+
+    from src.intelligence.extractor import extract_video_metadata
+    from src.scatter.slicer import slice_video
+    from src.worker.transcoder import transcode_rendition
+
+    with patch("src.intelligence.extractor.subprocess.run", side_effect=fake_run), \
+         patch("src.scatter.slicer.subprocess.run", side_effect=fake_run), \
+         patch("src.worker.transcoder.subprocess.run", side_effect=fake_run):
+        extract_video_metadata(str(dummy_video))
+        slice_video(str(dummy_video), 4, str(tmp_path / "chunks"))
+        transcode_rendition(str(dummy_video), str(dummy_out), "640x360", "23")
+
+    assert len(captured) == 3
+    for cmd in captured:
+        idx = cmd.index("-protocol_whitelist")
+        assert cmd[idx + 1] == "file,pipe"
+        if "-i" in cmd:
+            assert idx < cmd.index("-i")
