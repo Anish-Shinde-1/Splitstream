@@ -13,6 +13,7 @@ Coordinates:
 import os
 import sys
 import time
+import shutil
 import tempfile
 
 from src.core.config import DEFAULT_BUCKET, PREMIUM_QUEUE, FREE_QUEUE, PREMIUM_ROUTING_KEY, FREE_ROUTING_KEY
@@ -49,10 +50,42 @@ def run_scatter_pipeline(
     """
     ensure_bucket_exists(bucket_name)
 
+    temp_ingest_dir = None
+    if s3_key and not video_path:
+        job_id = job_id or generate_job_id()
+        temp_ingest_dir = tempfile.mkdtemp(prefix="splitstream_s3_ingest_")
+    try:
+        return _execute_scatter_pipeline(
+            video_path=video_path,
+            s3_key=s3_key,
+            user_email=user_email,
+            bucket_name=bucket_name,
+            job_id=job_id,
+            target_resolutions=target_resolutions,
+            quality_preset=quality_preset,
+            custom_chunk_sec=custom_chunk_sec,
+            temp_ingest_dir=temp_ingest_dir,
+        )
+    finally:
+        if temp_ingest_dir:
+            shutil.rmtree(temp_ingest_dir, ignore_errors=True)
+
+
+def _execute_scatter_pipeline(
+    video_path: str = None,
+    s3_key: str = None,
+    user_email: str = DEFAULT_USER_EMAIL,
+    bucket_name: str = DEFAULT_BUCKET,
+    job_id: str = None,
+    target_resolutions: list = None,
+    quality_preset: str = "balanced",
+    custom_chunk_sec: int = None,
+    temp_ingest_dir: str = None,
+) -> str:
     temp_s3_download = None
     if s3_key and not video_path:
         job_id = job_id or generate_job_id()
-        temp_dir = tempfile.mkdtemp(prefix="splitstream_s3_ingest_")
+        temp_dir = temp_ingest_dir or tempfile.mkdtemp(prefix="splitstream_s3_ingest_")
         ext = os.path.splitext(s3_key)[1] or ".mp4"
         temp_s3_download = os.path.join(temp_dir, f"source{ext}")
         print(f" [*] Downloading source media from S3 key: '{s3_key}'...")
