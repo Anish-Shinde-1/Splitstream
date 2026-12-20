@@ -60,13 +60,19 @@ def record_chunk_complete(job_id: str, chunk_index: int, worker_id: str, duratio
     # 1. Idempotent chunk tracking via Redis Set (prevents duplicate redelivery inflation)
     added = r.sadd(completed_set_key, str(chunk_index))
     r.expire(completed_set_key, JOB_TTL_SECONDS)
-    if added and duration is not None:
-        stat_field = "ondemand_compute_sec" if str(worker_id).upper().startswith("ONDEMAND") else "spot_compute_sec"
-        if hasattr(r, "hincrbyfloat"):
-            r.hincrbyfloat("system:stats", stat_field, float(duration))
+    if added:
+        if hasattr(r, "hincrby"):
+            r.hincrby("system:stats", "total_processed_chunks", 1)
         else:
-            prev = float(r.hget("system:stats", stat_field) or 0.0)
-            r.hset("system:stats", stat_field, round(prev + float(duration), 4))
+            prev_chunks = int(r.hget("system:stats", "total_processed_chunks") or 0)
+            r.hset("system:stats", "total_processed_chunks", prev_chunks + 1)
+        if duration is not None:
+            stat_field = "ondemand_compute_sec" if str(worker_id).upper().startswith("ONDEMAND") else "spot_compute_sec"
+            if hasattr(r, "hincrbyfloat"):
+                r.hincrbyfloat("system:stats", stat_field, float(duration))
+            else:
+                prev = float(r.hget("system:stats", stat_field) or 0.0)
+                r.hset("system:stats", stat_field, round(prev + float(duration), 4))
     completed_count = int(r.scard(completed_set_key))
     r.hset(job_key, "completed_chunks", completed_count)
 
