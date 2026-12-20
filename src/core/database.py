@@ -20,12 +20,28 @@ from src.core.config import (
 
 
 _DB_POOL = None
+_DB_POOL_SEMAPHORE = None
+_DB_POOL_SEMAPHORE_OWNER = None
 _DB_POOL_LOCK = threading.Lock()
+_CHECKED_OUT_SEMAPHORES = {}
+DB_POOL_ACQUIRE_TIMEOUT = 30.0
+
+
+def _get_pool_semaphore(pool, default_maxconn: int = 10) -> threading.BoundedSemaphore:
+    """Returns a BoundedSemaphore bound to the active connection pool."""
+    global _DB_POOL_SEMAPHORE, _DB_POOL_SEMAPHORE_OWNER
+    with _DB_POOL_LOCK:
+        if _DB_POOL_SEMAPHORE is None or _DB_POOL_SEMAPHORE_OWNER is not pool:
+            raw_max = getattr(pool, "maxconn", default_maxconn)
+            capacity = raw_max if isinstance(raw_max, int) and raw_max > 0 else default_maxconn
+            _DB_POOL_SEMAPHORE = threading.BoundedSemaphore(capacity)
+            _DB_POOL_SEMAPHORE_OWNER = pool
+        return _DB_POOL_SEMAPHORE
 
 
 def get_db_pool(minconn: int = 1, maxconn: int = 10, retries: int = 5, delay: float = 2.0):
     """Lazily initializes and returns a thread-safe PostgreSQL connection pool."""
-    global _DB_POOL
+    global _DB_POOL, _DB_POOL_SEMAPHORE, _DB_POOL_SEMAPHORE_OWNER
     if _DB_POOL is not None:
         return _DB_POOL
     with _DB_POOL_LOCK:
@@ -42,6 +58,8 @@ def get_db_pool(minconn: int = 1, maxconn: int = 10, retries: int = 5, delay: fl
                     password=POSTGRES_PASSWORD,
                     dbname=POSTGRES_DB,
                 )
+                _DB_POOL_SEMAPHORE = threading.BoundedSemaphore(maxconn)
+                _DB_POOL_SEMAPHORE_OWNER = _DB_POOL
                 return _DB_POOL
             except psycopg2.OperationalError as err:
                 if attempt == retries:
@@ -50,33 +68,60 @@ def get_db_pool(minconn: int = 1, maxconn: int = 10, retries: int = 5, delay: fl
     return None
 
 
-def get_db_connection(retries=5, delay=2):
-    """Borrows a connection from the shared ThreadedConnectionPool with retry logic."""
+def get_db_connection(retries=5, delay=2, timeout: float = DB_POOL_ACQUIRE_TIMEOUT):
+    """Borrows a connection from the shared ThreadedConnectionPool, waiting on a BoundedSemaphore."""
     pool = get_db_pool(retries=retries, delay=delay)
-    return pool.getconn() if pool else None
+    if not pool:
+        return None
+    sem = _get_pool_semaphore(pool)
+    acquired = sem.acquire(timeout=timeout) if timeout is not None else sem.acquire()
+    if not acquired:
+        raise pg_pool.PoolError("Timed out waiting for a PostgreSQL connection from the pool")
+    try:
+        conn = pool.getconn()
+    except Exception:
+        sem.release()
+        raise
+    if conn is None:
+        sem.release()
+        return None
+    with _DB_POOL_LOCK:
+        _CHECKED_OUT_SEMAPHORES.setdefault(id(conn), []).append(sem)
+    return conn
 
 
 def release_db_connection(conn):
-    """Returns a borrowed PostgreSQL connection to the pool (evicting closed sockets)."""
+    """Returns a borrowed PostgreSQL connection to the pool (evicting closed sockets) and releases its semaphore."""
     if conn is None:
         return
-    if _DB_POOL is not None:
-        is_closed = isinstance(getattr(conn, "closed", 0), int) and conn.closed != 0
-        if is_closed:
-            _DB_POOL.putconn(conn, close=True)
+    sem = None
+    with _DB_POOL_LOCK:
+        sems = _CHECKED_OUT_SEMAPHORES.get(id(conn))
+        if sems:
+            sem = sems.pop()
+            if not sems:
+                _CHECKED_OUT_SEMAPHORES.pop(id(conn), None)
+    try:
+        if _DB_POOL is not None:
+            is_closed = isinstance(getattr(conn, "closed", 0), int) and conn.closed != 0
+            if is_closed:
+                _DB_POOL.putconn(conn, close=True)
+            else:
+                _DB_POOL.putconn(conn)
         else:
-            _DB_POOL.putconn(conn)
-    else:
-        conn.close()
+            conn.close()
+    finally:
+        if sem is not None:
+            sem.release()
 
 
 _release_db_connection = release_db_connection
 
 
 @contextmanager
-def db_connection(retries=5, delay=2):
+def db_connection(retries=5, delay=2, timeout: float = DB_POOL_ACQUIRE_TIMEOUT):
     """Context manager borrowing a pooled PostgreSQL connection and returning it safely."""
-    conn = get_db_connection(retries=retries, delay=delay)
+    conn = get_db_connection(retries=retries, delay=delay, timeout=timeout)
     try:
         yield conn
     except Exception:
@@ -157,7 +202,7 @@ def create_job(job_id: str, user_email: str, processing_mode: str, sla_tier: str
 
 
 def log_metadata(job_id: str, metadata: dict, compute_score: float, recommended_chunk_sec: int):
-    """Persists extracted video metadata and Decision Engine outputs into video_metadata."""
+    """Persists extracted video metadata and Decision Engine outputs into video_metadata idempotently."""
     with db_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -166,7 +211,19 @@ def log_metadata(job_id: str, metadata: dict, compute_score: float, recommended_
                     job_id, duration, bitrate, codec, resolution, width, height, 
                     fps, file_size, bits_per_pixel_frame, compute_score, recommended_chunk_sec
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s);
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (job_id) DO UPDATE SET
+                    duration = EXCLUDED.duration,
+                    bitrate = EXCLUDED.bitrate,
+                    codec = EXCLUDED.codec,
+                    resolution = EXCLUDED.resolution,
+                    width = EXCLUDED.width,
+                    height = EXCLUDED.height,
+                    fps = EXCLUDED.fps,
+                    file_size = EXCLUDED.file_size,
+                    bits_per_pixel_frame = EXCLUDED.bits_per_pixel_frame,
+                    compute_score = EXCLUDED.compute_score,
+                    recommended_chunk_sec = EXCLUDED.recommended_chunk_sec;
                 """,
                 (
                     job_id,

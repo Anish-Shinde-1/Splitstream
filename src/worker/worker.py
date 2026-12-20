@@ -32,6 +32,29 @@ QUEUE_NAMES = os.getenv("QUEUE_NAMES", "premium_queue,free_queue").split(",")
 HEARTBEAT_POLL_INTERVAL_SEC = float(os.getenv("HEARTBEAT_POLL_INTERVAL_SEC", "1.0"))
 
 
+def _notify_job_failed(redis_client, job_id: str, chunk_index, error: str):
+    """Marks a job failed in Redis and publishes job_failed before permanent DLQ rejection."""
+    if not job_id:
+        return
+    try:
+        client = redis_client or get_redis_client(retries=1, delay=0.1)
+        if not client:
+            return
+        client.hset(f"job:{job_id}", mapping={"status": "failed", "error": str(error)})
+        client.publish(
+            f"job_events:{job_id}",
+            json.dumps({
+                "event": "job_failed",
+                "job_id": job_id,
+                "chunk_index": chunk_index,
+                "worker_id": WORKER_NAME,
+                "error": str(error),
+            }),
+        )
+    except Exception as notify_err:
+        print(f"   [{WORKER_NAME}] [!] Failed to emit job_failed for '{job_id}': {notify_err}", flush=True)
+
+
 def create_callback(redis_client, heartbeat_interval: float = None):
     """Factory to create a message callback with the initialized redis client."""
     poll_interval = max(0.01, HEARTBEAT_POLL_INTERVAL_SEC if heartbeat_interval is None else heartbeat_interval)
@@ -138,6 +161,13 @@ def create_callback(redis_client, heartbeat_interval: float = None):
             error_code = str(getattr(dl_err, "response", {}).get("Error", {}).get("Code", ""))
             is_permanent_missing = error_code in ("NoSuchKey", "404")
             print(f"   [{WORKER_NAME}] [X] Error downloading S3 object {s3_input_key}: {dl_err}", flush=True)
+            if is_permanent_missing:
+                _notify_job_failed(
+                    redis_client,
+                    job_id,
+                    idx,
+                    f"Permanent S3 download failure ({error_code}) for chunk #{idx}: {dl_err}",
+                )
             ch.basic_nack(delivery_tag=method.delivery_tag, requeue=not is_permanent_missing)
             return
 
@@ -166,6 +196,12 @@ def create_callback(redis_client, heartbeat_interval: float = None):
                 ch.basic_ack(delivery_tag=method.delivery_tag)
         else:
             print(f" [{WORKER_NAME}] [X] Rejecting Chunk #{idx} to DLQ...", flush=True)
+            reason = (
+                f"Transcode exception on chunk #{idx}: {outcome['transcode_err']}"
+                if outcome["transcode_err"] is not None
+                else f"Chunk #{idx} failed transcoding or upload and was rejected to transcode_dlq"
+            )
+            _notify_job_failed(redis_client, job_id, idx, reason)
             ch.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
 
     return callback
