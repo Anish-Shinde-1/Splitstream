@@ -125,7 +125,7 @@ def test_status_hides_hls_while_gathering_and_exposes_after_reduce():
     with patch("src.api.routes.jobs.get_redis_client", return_value=r), \
          patch("src.api.routes.jobs.get_job_summary", return_value={"status": "processing", "chunks_count": 1}), \
          patch("src.api.routes.jobs.object_exists", return_value=False):
-        gathering = _run_coro(get_job_status("job_race"))
+        gathering = get_job_status("job_race")
         assert gathering["status"] == "gathering"
         assert gathering["hls_master_url"] is None
         assert gathering["final_renditions"] == []
@@ -143,7 +143,7 @@ def test_status_hides_hls_while_gathering_and_exposes_after_reduce():
     with patch("src.api.routes.jobs.get_redis_client", return_value=r), \
          patch("src.api.routes.jobs.get_job_summary", return_value={"status": "completed", "chunks_count": 1}), \
          patch("src.api.routes.jobs.object_exists", return_value=False):
-        done = _run_coro(get_job_status("job_race"))
+        done = get_job_status("job_race")
         assert done["status"] == "completed"
         assert done["hls_master_url"] == "/api/v1/jobs/job_race/hls/master.m3u8"
 

@@ -64,6 +64,7 @@ def _run_scatter_background(
     target_resolutions: list = None,
     quality_preset: str = "balanced",
     custom_chunk_sec: int = None,
+    cleanup_dir: str = None,
 ):
     """Executes the scatter pipeline in a separate background thread with error handling and real-time failure notification."""
     import json
@@ -93,10 +94,13 @@ def _run_scatter_background(
             )
         except Exception as r_err:
             print(f" [API ERROR] Could not broadcast job_failed to Redis: {r_err}", flush=True)
+    finally:
+        if cleanup_dir:
+            shutil.rmtree(cleanup_dir, ignore_errors=True)
 
 
 @router.post("/request-upload")
-async def request_s3_upload(payload: RequestUploadPayload):
+def request_s3_upload(payload: RequestUploadPayload):
     """
     Generates a pre-signed S3 PUT URL for SeaweedFS / S3, enabling the browser
     to upload large media files directly to object storage.
@@ -130,7 +134,7 @@ async def request_s3_upload(payload: RequestUploadPayload):
 
 
 @router.post("/trigger-s3")
-async def trigger_s3_job(payload: TriggerS3Payload, background_tasks: BackgroundTasks):
+def trigger_s3_job(payload: TriggerS3Payload, background_tasks: BackgroundTasks):
     """
     Notifies the gateway that a video has been uploaded to S3, triggering
     the scatter, slicing, and distributed task dispatch asynchronously.
@@ -171,7 +175,7 @@ async def trigger_s3_job(payload: TriggerS3Payload, background_tasks: Background
 
 
 @router.post("/upload")
-async def upload_direct(
+def upload_direct(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     user_email: str = Form("alice@example.com"),
@@ -194,8 +198,12 @@ async def upload_direct(
     temp_dir = tempfile.mkdtemp(prefix=f"splitstream_upload_{actual_job_id}_")
     temp_path = os.path.join(temp_dir, clean_name)
 
-    with open(temp_path, "wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
+    try:
+        with open(temp_path, "wb") as buffer:
+            shutil.copyfileobj(file.file, buffer)
+    except Exception:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise
 
     resolved_res = [r.strip() for r in target_resolutions.split(",") if r.strip()] if target_resolutions else None
 
@@ -207,6 +215,7 @@ async def upload_direct(
         target_resolutions=resolved_res,
         quality_preset=quality_preset,
         custom_chunk_sec=custom_chunk_sec,
+        cleanup_dir=temp_dir,
     )
 
     return {
@@ -220,7 +229,7 @@ async def upload_direct(
 
 
 @router.post("/sample")
-async def trigger_sample_benchmark(payload: SampleTriggerPayload, background_tasks: BackgroundTasks):
+def trigger_sample_benchmark(payload: SampleTriggerPayload, background_tasks: BackgroundTasks):
     """
     Triggers an instant pipeline run using the repository's 4K benchmark test media in root storage.
     Enforces user SLA tier validation directly from PostgreSQL.
@@ -257,7 +266,7 @@ async def trigger_sample_benchmark(payload: SampleTriggerPayload, background_tas
 
 
 @router.get("/{job_id}/status")
-async def get_job_status(job_id: str):
+def get_job_status(job_id: str):
     """
     Returns consolidated real-time execution status combining Redis in-memory
     tracking counters and PostgreSQL durable metadata.
@@ -335,7 +344,7 @@ def _parse_range_header(range_header: str, file_size: int):
 
 @router.get("/{job_id}/hls/{file_path:path}")
 @router.head("/{job_id}/hls/{file_path:path}")
-async def stream_hls_resource(job_id: str, file_path: str, request: Request):
+def stream_hls_resource(job_id: str, file_path: str, request: Request):
     """
     Reverse proxies HLS master manifests, variant playlists, and .ts video chunks
     directly from S3 with appropriate MIME types, CORS headers, and byte-range support.
@@ -425,7 +434,7 @@ async def stream_hls_resource(job_id: str, file_path: str, request: Request):
 
 @router.get("/{job_id}/final/{filename}")
 @router.head("/{job_id}/final/{filename}")
-async def download_final_mp4(job_id: str, filename: str, request: Request):
+def download_final_mp4(job_id: str, filename: str, request: Request):
     """
     Downloads or streams assembled monolithic MP4 renditions from S3 with Byte-Range seeking support.
     """
