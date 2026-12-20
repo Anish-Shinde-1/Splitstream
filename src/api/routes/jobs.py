@@ -15,13 +15,15 @@ import tempfile
 import shutil
 from typing import Optional
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Response, Request, BackgroundTasks
+from fastapi.responses import StreamingResponse
+from botocore.exceptions import ClientError
 from pydantic import BaseModel
 
 from src.core.config import DEFAULT_BUCKET, S3_ENDPOINT
 from src.core.storage import (
     generate_job_id,
     generate_presigned_upload_url,
-    get_object_bytes,
+    get_object_stream,
     object_exists,
 )
 from src.core.redis_state import get_redis_client, get_job_progress, get_all_chunk_timings
@@ -329,17 +331,54 @@ def get_job_status(job_id: str):
 
 
 def _parse_range_header(range_header: str, file_size: int):
-    """Parses standard HTTP byte range header (e.g. bytes=0-1024 or bytes=1024-)."""
-    import re
-    match = re.match(r"^bytes=(\d+)-(\d*)$", range_header.strip())
+    """Parses standard (bytes=0-1024, bytes=1024-) and suffix (bytes=-500) HTTP byte ranges."""
+    if not range_header or file_size <= 0:
+        return None
+    header = range_header.strip()
+    suffix_match = re.match(r"^bytes=-(\d+)$", header)
+    if suffix_match:
+        suffix_len = int(suffix_match.group(1))
+        if suffix_len <= 0:
+            return None
+        start = max(0, file_size - suffix_len)
+        return start, file_size - 1
+    match = re.match(r"^bytes=(\d+)-(\d*)$", header)
     if not match:
         return None
     start = int(match.group(1))
     end = int(match.group(2)) if match.group(2) else file_size - 1
-    if start >= file_size:
+    if start >= file_size or end < start:
         return None
     end = min(end, file_size - 1)
     return start, end
+
+
+def _is_range_error(exc: Exception) -> bool:
+    if isinstance(exc, ClientError):
+        code = str(exc.response.get("Error", {}).get("Code", ""))
+        status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+        return code in ("InvalidRange", "416") or status == 416
+    return False
+
+
+def _stream_s3_response(stream_info: dict, media_type: str, headers: dict, is_head: bool):
+    headers["Accept-Ranges"] = "bytes"
+    if stream_info.get("content_range"):
+        headers["Content-Range"] = stream_info["content_range"]
+    if stream_info.get("content_length") is not None:
+        headers["Content-Length"] = str(stream_info["content_length"])
+    status_code = stream_info.get("status_code", 200)
+    if is_head:
+        stream_gen = stream_info.get("stream")
+        if stream_gen is not None and hasattr(stream_gen, "close"):
+            stream_gen.close()
+        return Response(content=b"", status_code=status_code, media_type=media_type, headers=headers)
+    return StreamingResponse(
+        stream_info["stream"],
+        status_code=status_code,
+        media_type=media_type,
+        headers=headers,
+    )
 
 
 @router.get("/{job_id}/hls/{file_path:path}")
@@ -347,50 +386,34 @@ def _parse_range_header(range_header: str, file_size: int):
 def stream_hls_resource(job_id: str, file_path: str, request: Request):
     """
     Reverse proxies HLS master manifests, variant playlists, and .ts video chunks
-    directly from S3 with appropriate MIME types, CORS headers, and byte-range support.
+    directly from S3 with streaming chunked reads and HTTP byte-range support.
     """
-    # Worker segments are stored under processed/{job_id}/{res}/{segment.ts}
-    # Manifests and playlists are stored under hls/{job_id}/{manifest.m3u8}
     clean_path = file_path.lstrip("/")
-    data = None
-    if clean_path.endswith(".ts"):
-        # 1. Try direct processed key e.g. processed/{job_id}/1080p/out_chunk_000.ts
-        candidate_keys = [
-            f"hls/{job_id}/{clean_path}",
-            f"processed/{job_id}/{clean_path}",
-        ]
-        # If no resolution directory was in clean_path, also probe common resolution prefixes
-        if "/" not in clean_path:
-            for r in ["1080p", "720p", "480p", "240p", "180p"]:
-                candidate_keys.append(f"hls/{job_id}/{r}/{clean_path}")
-                candidate_keys.append(f"processed/{job_id}/{r}/{clean_path}")
+    range_header = request.headers.get("range")
+    stream_info = None
 
-        for k in candidate_keys:
-            try:
-                data = get_object_bytes(k, bucket_name=DEFAULT_BUCKET)
-                break
-            except Exception:
-                continue
+    candidate_keys = [
+        f"hls/{job_id}/{clean_path}",
+        f"processed/{job_id}/{clean_path}",
+    ]
+    if clean_path.endswith(".ts") and "/" not in clean_path:
+        for r in ["1080p", "720p", "480p", "240p", "180p"]:
+            candidate_keys.append(f"hls/{job_id}/{r}/{clean_path}")
+            candidate_keys.append(f"processed/{job_id}/{r}/{clean_path}")
 
-        if data is None:
-            raise HTTPException(status_code=404, detail=f"S3 chunk '{clean_path}' not found in job {job_id}")
-    else:
-        # Manifests and playlists
-        candidate_keys = [
-            f"hls/{job_id}/{clean_path}",
-            f"processed/{job_id}/{clean_path}",
-        ]
-        for k in candidate_keys:
-            try:
-                data = get_object_bytes(k, bucket_name=DEFAULT_BUCKET)
-                break
-            except Exception:
-                continue
+    for k in candidate_keys:
+        try:
+            stream_info = get_object_stream(k, range_header=range_header, bucket_name=DEFAULT_BUCKET)
+            break
+        except Exception as err:
+            if _is_range_error(err):
+                raise HTTPException(status_code=416, detail="Requested Range Not Satisfiable")
+            continue
 
-        if data is None:
-            raise HTTPException(status_code=404, detail=f"S3 resource '{clean_path}' not found in job {job_id}")
+    if stream_info is None:
+        label = "S3 chunk" if clean_path.endswith(".ts") else "S3 resource"
+        raise HTTPException(status_code=404, detail=f"{label} '{clean_path}' not found in job {job_id}")
 
-    # Determine MIME type
     if clean_path.endswith(".m3u8"):
         media_type = "application/vnd.apple.mpegurl"
     elif clean_path.endswith(".ts"):
@@ -400,77 +423,36 @@ def stream_hls_resource(job_id: str, file_path: str, request: Request):
     else:
         media_type = "application/octet-stream"
 
-    total_len = len(data)
-    range_header = request.headers.get("range")
-    if range_header:
-        parsed = _parse_range_header(range_header, total_len)
-        if parsed:
-            start, end = parsed
-            sliced = data[start:end + 1] if request.method != "HEAD" else b""
-            headers = {
-                "Access-Control-Allow-Origin": "*",
-                "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
-                "Access-Control-Allow-Headers": "Range, Accept, Origin, Content-Type",
-                "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges",
-                "Accept-Ranges": "bytes",
-                "Content-Range": f"bytes {start}-{end}/{total_len}",
-                "Content-Length": str(len(sliced) if request.method != "HEAD" else (end - start + 1)),
-                "Cache-Control": "public, max-age=3600" if clean_path.endswith(".ts") else "no-cache",
-            }
-            return Response(content=sliced, status_code=206, media_type=media_type, headers=headers)
-
-    body = data if request.method != "HEAD" else b""
     headers = {
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
         "Access-Control-Allow-Headers": "Range, Accept, Origin, Content-Type",
         "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges",
-        "Accept-Ranges": "bytes",
-        "Content-Length": str(total_len),
         "Cache-Control": "public, max-age=3600" if clean_path.endswith(".ts") else "no-cache",
     }
-    return Response(content=body, media_type=media_type, headers=headers)
+    return _stream_s3_response(stream_info, media_type, headers, is_head=(request.method == "HEAD"))
 
 
 @router.get("/{job_id}/final/{filename}")
 @router.head("/{job_id}/final/{filename}")
 def download_final_mp4(job_id: str, filename: str, request: Request):
     """
-    Downloads or streams assembled monolithic MP4 renditions from S3 with Byte-Range seeking support.
+    Streams assembled monolithic MP4 renditions from S3 with direct Byte-Range forwarding.
     """
     s3_key = f"final/{job_id}/{filename}"
+    range_header = request.headers.get("range")
     try:
-        data = get_object_bytes(s3_key, bucket_name=DEFAULT_BUCKET)
+        stream_info = get_object_stream(s3_key, range_header=range_header, bucket_name=DEFAULT_BUCKET)
     except Exception as e:
+        if _is_range_error(e):
+            raise HTTPException(status_code=416, detail="Requested Range Not Satisfiable")
         raise HTTPException(status_code=404, detail=f"S3 output '{s3_key}' not found: {e}")
 
-    total_len = len(data)
-    range_header = request.headers.get("range")
-    if range_header:
-        parsed = _parse_range_header(range_header, total_len)
-        if parsed:
-            start, end = parsed
-            sliced = data[start:end + 1] if request.method != "HEAD" else b""
-            headers = {
-                "Access-Control-Allow-Origin": "*",
-                "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
-                "Access-Control-Allow-Headers": "Range, Accept, Origin, Content-Type",
-                "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges",
-                "Accept-Ranges": "bytes",
-                "Content-Range": f"bytes {start}-{end}/{total_len}",
-                "Content-Length": str(len(sliced) if request.method != "HEAD" else (end - start + 1)),
-                "Content-Disposition": f'inline; filename="{filename}"',
-            }
-            return Response(content=sliced, status_code=206, media_type="video/mp4", headers=headers)
-
-    body = data if request.method != "HEAD" else b""
     headers = {
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
         "Access-Control-Allow-Headers": "Range, Accept, Origin, Content-Type",
         "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges",
-        "Accept-Ranges": "bytes",
-        "Content-Length": str(total_len),
         "Content-Disposition": f'inline; filename="{filename}"',
     }
-    return Response(content=body, media_type="video/mp4", headers=headers)
+    return _stream_s3_response(stream_info, "video/mp4", headers, is_head=(request.method == "HEAD"))
