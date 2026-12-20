@@ -161,7 +161,7 @@ def analyze_video_and_generate_recommendations(video_path: str, user_email: str 
 
 
 @router.post("/probe")
-async def probe_media(payload: ProbeRequest):
+def probe_media(payload: ProbeRequest):
     """
     Probes an existing media asset (S3 object key, sample benchmark, or server path)
     and returns metadata, upscaling constraints, and AI transcode recommendations.
@@ -214,7 +214,7 @@ async def probe_media(payload: ProbeRequest):
 
 
 @router.post("/probe-upload")
-async def probe_uploaded_file(file: UploadFile = File(...), user_email: str = Form("alice@example.com")):
+def probe_uploaded_file(file: UploadFile = File(...), user_email: str = Form("alice@example.com")):
     """
     Accepts a video upload, writes to a temporary file, inspects stream geometry with ffprobe,
     and returns metadata, upscaling ladder constraints, and AI recommendations.
@@ -223,7 +223,7 @@ async def probe_uploaded_file(file: UploadFile = File(...), user_email: str = Fo
     with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
         tmp_path = tmp.name
         # Stream file in 1MB chunks to disk
-        while chunk := await file.read(1024 * 1024):
+        while chunk := file.file.read(1024 * 1024):
             tmp.write(chunk)
 
     try:

@@ -30,7 +30,7 @@ class UpdateTierRequest(BaseModel):
 
 
 @router.get("/users")
-async def list_registered_users():
+def list_registered_users():
     """
     Returns all registered users with their verified PostgreSQL subscription tiers.
     """
@@ -47,7 +47,7 @@ async def list_registered_users():
 
 
 @router.post("/login")
-async def login_user(payload: LoginRequest):
+def login_user(payload: LoginRequest):
     """
     Authenticates or provisions a user in PostgreSQL and returns their
     durable, verified subscription SLA tier.
@@ -72,7 +72,7 @@ async def login_user(payload: LoginRequest):
 
 
 @router.post("/tier")
-async def update_subscription_tier(
+def update_subscription_tier(
     payload: UpdateTierRequest,
     x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
 ):
