@@ -3,21 +3,20 @@
 import json
 import os
 import sys
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from src.core.redis_state import init_job, record_chunk_complete, mark_job_completed, get_job_progress
+from src.core.redis_state import (
+    _RECORD_CHUNK_LUA,
+    init_job,
+    record_chunk_complete,
+    mark_job_completed,
+    get_job_progress,
+    get_all_chunk_timings,
+)
 from src.api.routes.jobs import get_job_status
 from src.gather.daemon import reduce_job
-
-
-def _run_coro(coro):
-    try:
-        coro.send(None)
-    except StopIteration as done:
-        return done.value
-    raise RuntimeError("Coroutine unexpectedly yielded")
 
 
 class FakeRedis:
@@ -167,3 +166,52 @@ def test_ttl_applied_after_key_creation_for_job_timing_and_completed_set():
         ("job:job_ttl:completed_set", 86400, True),
         ("job:job_ttl:timing", 86400, True),
     ]
+
+
+def test_record_chunk_complete_tracks_spot_and_ondemand_chunk_counts_separately():
+    r = FakeRedis()
+    init_job("job_split", total_chunks=3, client=r)
+
+    record_chunk_complete("job_split", 0, "SPOT-w1", 2.0, client=r)
+    record_chunk_complete("job_split", 0, "SPOT-w2", 2.1, client=r)  # duplicate
+    record_chunk_complete("job_split", 1, "ONDEMAND-w1", 1.5, client=r)
+    record_chunk_complete("job_split", 2, "ONDEMAND-OVERFLOW-w1", 1.8, client=r)
+
+    assert int(r.hget("system:stats", "total_processed_chunks")) == 3
+    assert int(r.hget("system:stats", "spot_processed_chunks")) == 1
+    assert int(r.hget("system:stats", "ondemand_processed_chunks")) == 2
+
+
+def test_init_job_clears_stale_timings_and_exposes_start_time_and_target_resolutions():
+    r = FakeRedis()
+    r.hset("job:job_reinit:timing", "chunk_9", json.dumps({"worker": "old", "duration": 9.9}))
+    init_job("job_reinit", total_chunks=2, recommended_chunk_sec=4, target_resolutions=["720p", "480p"], client=r)
+
+    assert get_all_chunk_timings("job_reinit", client=r) == {}
+    prog = get_job_progress("job_reinit", client=r)
+    assert prog["target_resolutions"] == ["720p", "480p"]
+    assert isinstance(prog["start_time"], float) and prog["start_time"] > 0
+
+
+def test_record_chunk_complete_uses_atomic_lua_eval_when_supported():
+    mock_redis = MagicMock()
+    mock_redis.eval.return_value = [2, 2, 1, 1]
+
+    completed, is_complete = record_chunk_complete("job_lua", 1, "SPOT-w1", 3.25, client=mock_redis)
+
+    assert (completed, is_complete) == (2, True)
+    mock_redis.eval.assert_called_once()
+    call_args = mock_redis.eval.call_args.args
+    assert call_args[0] == _RECORD_CHUNK_LUA
+    assert call_args[1] == 4
+    assert call_args[2:6] == ("job:job_lua", "job:job_lua:completed_set", "job:job_lua:timing", "system:stats")
+    assert call_args[6] == "1"
+    assert call_args[9] == "spot_processed_chunks"
+    assert call_args[10] == "spot_compute_sec"
+    assert call_args[11] == "3.25"
+    # Verify Lua script writes timing BEFORE setting completion_published
+    assert _RECORD_CHUNK_LUA.index("HSET', timing_key") < _RECORD_CHUNK_LUA.index("HSETNX', job_key, 'completion_published'")
+    mock_redis.publish.assert_called_once()
+    published_payload = json.loads(mock_redis.publish.call_args.args[1])
+    assert published_payload["is_complete"] is True
+    assert published_payload["completed_chunks"] == 2
