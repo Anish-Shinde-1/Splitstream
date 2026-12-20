@@ -155,3 +155,39 @@ def get_object_bytes(s3_key: str, bucket_name=None, client=None) -> bytes:
     response = s3.get_object(Bucket=bucket, Key=s3_key)
     return response["Body"].read()
 
+
+def _iter_body_chunks(body, chunk_size: int = 65536):
+    """Yields chunks from a streaming S3 response body and closes it on completion."""
+    try:
+        yield from body.iter_chunks(chunk_size=chunk_size)
+    finally:
+        if hasattr(body, "close"):
+            body.close()
+
+
+def get_object_stream(
+    s3_key: str,
+    range_header: str = None,
+    bucket_name=None,
+    client=None,
+    chunk_size: int = 65536,
+) -> dict:
+    """
+    Streams an S3 object directly via iter_chunks without buffering the full body in memory.
+    Forwards an optional HTTP Range header directly to S3 get_object().
+    """
+    bucket = bucket_name or os.getenv("S3_BUCKET", DEFAULT_BUCKET)
+    s3 = client or get_s3_client()
+    params = {"Bucket": bucket, "Key": s3_key}
+    if range_header:
+        params["Range"] = range_header
+    response = s3.get_object(**params)
+    content_range = response.get("ContentRange")
+    return {
+        "stream": _iter_body_chunks(response["Body"], chunk_size=chunk_size),
+        "content_length": response.get("ContentLength"),
+        "content_range": content_range,
+        "content_type": response.get("ContentType"),
+        "status_code": 206 if (range_header and content_range) else 200,
+    }
+
