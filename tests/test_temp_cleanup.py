@@ -9,7 +9,9 @@ from fastapi.testclient import TestClient
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from src.api.main import app
+from src.api.routes import auth as auth_routes
 from src.api.routes import jobs as jobs_routes
+from src.api.routes import media as media_routes
 from src.scatter.splitter import run_scatter_pipeline
 
 client = TestClient(app, raise_server_exceptions=False)
@@ -17,6 +19,9 @@ client = TestClient(app, raise_server_exceptions=False)
 
 def test_blocking_route_handlers_are_sync_def():
     for fn in (
+        auth_routes.list_registered_users,
+        auth_routes.login_user,
+        auth_routes.update_subscription_tier,
         jobs_routes.request_s3_upload,
         jobs_routes.trigger_s3_job,
         jobs_routes.upload_direct,
@@ -24,6 +29,8 @@ def test_blocking_route_handlers_are_sync_def():
         jobs_routes.get_job_status,
         jobs_routes.stream_hls_resource,
         jobs_routes.download_final_mp4,
+        media_routes.probe_media,
+        media_routes.probe_uploaded_file,
     ):
         assert not inspect.iscoroutinefunction(fn), f"{fn.__name__} must be sync def"
 
