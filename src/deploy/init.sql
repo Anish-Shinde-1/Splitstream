@@ -52,7 +52,8 @@ CREATE TABLE IF NOT EXISTS chunks (
     worker_id VARCHAR(100),
     s3_input_key VARCHAR(500),
     processing_time FLOAT,
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT unique_job_chunk UNIQUE (job_id, chunk_number)
 );
 
 -- Seed default test users

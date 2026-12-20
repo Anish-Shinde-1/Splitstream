@@ -4,7 +4,10 @@ Manages durable relational records with single-batch rollup writes to prevent OL
 """
 
 import time
+import threading
+from contextlib import contextmanager
 import psycopg2
+from psycopg2 import pool as pg_pool
 from psycopg2.extras import RealDictCursor, execute_values
 
 from src.core.config import (
@@ -16,54 +19,85 @@ from src.core.config import (
 )
 
 
-def get_db_connection(retries=5, delay=2):
-    """Establishes a connection to PostgreSQL with retry logic."""
-    for attempt in range(1, retries + 1):
-        try:
-            conn = psycopg2.connect(
-                host=POSTGRES_HOST,
-                port=POSTGRES_PORT,
-                user=POSTGRES_USER,
-                password=POSTGRES_PASSWORD,
-                dbname=POSTGRES_DB,
-            )
-            return conn
-        except psycopg2.OperationalError as err:
-            if attempt == retries:
-                raise RuntimeError(f"Could not connect to PostgreSQL at {POSTGRES_HOST}:{POSTGRES_PORT}: {err}")
-            time.sleep(delay)
+_DB_POOL = None
+_DB_POOL_LOCK = threading.Lock()
+
+
+def get_db_pool(minconn: int = 1, maxconn: int = 10, retries: int = 5, delay: float = 2.0):
+    """Lazily initializes and returns a thread-safe PostgreSQL connection pool."""
+    global _DB_POOL
+    if _DB_POOL is not None:
+        return _DB_POOL
+    with _DB_POOL_LOCK:
+        if _DB_POOL is not None:
+            return _DB_POOL
+        for attempt in range(1, retries + 1):
+            try:
+                _DB_POOL = pg_pool.ThreadedConnectionPool(
+                    minconn=minconn,
+                    maxconn=maxconn,
+                    host=POSTGRES_HOST,
+                    port=POSTGRES_PORT,
+                    user=POSTGRES_USER,
+                    password=POSTGRES_PASSWORD,
+                    dbname=POSTGRES_DB,
+                )
+                return _DB_POOL
+            except psycopg2.OperationalError as err:
+                if attempt == retries:
+                    raise RuntimeError(f"Could not connect to PostgreSQL at {POSTGRES_HOST}:{POSTGRES_PORT}: {err}")
+                time.sleep(delay)
     return None
 
 
-def get_user_by_email(email: str) -> dict:
-    """Fetches user information and SLA subscription tier. Auto-seeds if missing."""
-    conn = get_db_connection()
+def get_db_connection(retries=5, delay=2):
+    """Borrows a connection from the shared ThreadedConnectionPool with retry logic."""
+    pool = get_db_pool(retries=retries, delay=delay)
+    return pool.getconn() if pool else None
+
+
+def _release_db_connection(conn):
+    if conn is None:
+        return
+    if _DB_POOL is not None:
+        _DB_POOL.putconn(conn)
+    else:
+        conn.close()
+
+
+@contextmanager
+def db_connection(retries=5, delay=2):
+    """Context manager borrowing a pooled PostgreSQL connection and returning it safely."""
+    conn = get_db_connection(retries=retries, delay=delay)
     try:
+        yield conn
+    finally:
+        _release_db_connection(conn)
+
+
+def get_user_by_email(email: str) -> dict:
+    """Fetches user information and SLA subscription tier. Auto-seeds safely if missing."""
+    with db_connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT user_id, email, subscription_tier FROM users WHERE email = %s;", (email,))
             user = cur.fetchone()
             if not user:
                 cur.execute(
-                    "INSERT INTO users (email, subscription_tier) VALUES (%s, 'free') RETURNING user_id, email, subscription_tier;",
-                    (email,)
+                    "INSERT INTO users (email, subscription_tier) VALUES (%s, 'free') ON CONFLICT (email) DO NOTHING;",
+                    (email,),
                 )
+                cur.execute("SELECT user_id, email, subscription_tier FROM users WHERE email = %s;", (email,))
                 user = cur.fetchone()
                 conn.commit()
             return dict(user) if user else None
-    finally:
-        conn.close()
 
 
 def get_all_users() -> list[dict]:
     """Fetches all registered users and their SLA subscription tiers."""
-    conn = get_db_connection()
-    try:
+    with db_connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT user_id, email, subscription_tier, created_at FROM users ORDER BY email ASC;")
-            rows = cur.fetchall()
-            return [dict(r) for r in rows]
-    finally:
-        conn.close()
+            return [dict(r) for r in cur.fetchall()]
 
 
 def upsert_user(email: str, subscription_tier: str = "free") -> dict:
@@ -71,8 +105,7 @@ def upsert_user(email: str, subscription_tier: str = "free") -> dict:
     tier = str(subscription_tier).lower()
     if tier not in ("free", "premium"):
         tier = "free"
-    conn = get_db_connection()
-    try:
+    with db_connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute(
                 """
@@ -86,8 +119,6 @@ def upsert_user(email: str, subscription_tier: str = "free") -> dict:
             user = cur.fetchone()
             conn.commit()
             return dict(user) if user else None
-    finally:
-        conn.close()
 
 
 def create_job(job_id: str, user_email: str, processing_mode: str, sla_tier: str, original_s3_key: str):
@@ -95,8 +126,7 @@ def create_job(job_id: str, user_email: str, processing_mode: str, sla_tier: str
     user = get_user_by_email(user_email)
     user_id = user["user_id"] if user else None
 
-    conn = get_db_connection()
-    try:
+    with db_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -107,14 +137,11 @@ def create_job(job_id: str, user_email: str, processing_mode: str, sla_tier: str
                 (job_id, user_id, processing_mode, sla_tier, original_s3_key),
             )
             conn.commit()
-    finally:
-        conn.close()
 
 
 def log_metadata(job_id: str, metadata: dict, compute_score: float, recommended_chunk_sec: int):
     """Persists extracted video metadata and Decision Engine outputs into video_metadata."""
-    conn = get_db_connection()
-    try:
+    with db_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -141,17 +168,14 @@ def log_metadata(job_id: str, metadata: dict, compute_score: float, recommended_
             )
             cur.execute("UPDATE video_jobs SET status = 'processing' WHERE job_id = %s;", (job_id,))
             conn.commit()
-    finally:
-        conn.close()
 
 
 def complete_job_rollup(job_id: str, total_processing_time: float, output_s3_prefix: str, chunk_timings: dict = None):
     """
     Performs a single, consolidated batch write upon job completion.
-    Updates video_jobs and batch-inserts chunk metrics, eliminating disk contention.
+    Updates video_jobs and upserts chunk metrics idempotently.
     """
-    conn = get_db_connection()
-    try:
+    with db_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -178,21 +202,21 @@ def complete_job_rollup(job_id: str, total_processing_time: float, output_s3_pre
                         cur,
                         """
                         INSERT INTO chunks (job_id, chunk_number, status, worker_id, processing_time)
-                        VALUES %s;
+                        VALUES %s
+                        ON CONFLICT (job_id, chunk_number) DO UPDATE
+                        SET status = EXCLUDED.status,
+                            worker_id = EXCLUDED.worker_id,
+                            processing_time = EXCLUDED.processing_time;
                         """,
                         records,
                     )
 
             conn.commit()
-    finally:
-        conn.close()
 
 
 def get_job_summary(job_id: str, retries: int = 5, delay: float = 2.0) -> dict:
     """Retrieves full job details and metadata from PostgreSQL."""
-    conn = None
-    try:
-        conn = get_db_connection(retries=retries, delay=delay)
+    with db_connection(retries=retries, delay=delay) as conn:
         if not conn:
             return None
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
@@ -210,10 +234,4 @@ def get_job_summary(job_id: str, retries: int = 5, delay: float = 2.0) -> dict:
                 (job_id,),
             )
             return cur.fetchone()
-    finally:
-        if conn:
-            try:
-                conn.close()
-            except Exception:
-                pass
 

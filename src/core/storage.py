@@ -6,6 +6,7 @@ Provides decoupled, stateless blob storage operations using boto3.
 import os
 import time
 import uuid
+import threading
 import boto3
 from botocore.client import Config
 from botocore.exceptions import ClientError, EndpointConnectionError
@@ -26,22 +27,39 @@ def generate_job_id() -> str:
     return f"job_{timestamp}_{unique_suffix}"
 
 
+_S3_CLIENTS = {}
+_S3_CLIENT_LOCK = threading.Lock()
+
+
 def get_s3_client(endpoint_url=None, connect_timeout=3, read_timeout=10):
-    """Creates a boto3 S3 client configured for SeaweedFS or AWS S3."""
+    """Returns a cached singleton boto3 S3 client configured for SeaweedFS or AWS S3."""
     endpoint = endpoint_url or S3_ENDPOINT
-    return boto3.client(
-        "s3",
-        endpoint_url=endpoint,
-        aws_access_key_id=os.getenv("AWS_ACCESS_KEY_ID", AWS_ACCESS_KEY_ID),
-        aws_secret_access_key=os.getenv("AWS_SECRET_ACCESS_KEY", AWS_SECRET_ACCESS_KEY),
-        region_name=os.getenv("AWS_REGION", AWS_REGION),
-        config=Config(
-            signature_version="s3v4",
-            s3={"addressing_style": "path"},
-            connect_timeout=connect_timeout,
-            read_timeout=read_timeout,
-        ),
-    )
+    access_key = os.getenv("AWS_ACCESS_KEY_ID", AWS_ACCESS_KEY_ID)
+    secret_key = os.getenv("AWS_SECRET_ACCESS_KEY", AWS_SECRET_ACCESS_KEY)
+    region = os.getenv("AWS_REGION", AWS_REGION)
+    cache_key = (endpoint, access_key, secret_key, region, connect_timeout, read_timeout)
+
+    client = _S3_CLIENTS.get(cache_key)
+    if client is not None:
+        return client
+    with _S3_CLIENT_LOCK:
+        client = _S3_CLIENTS.get(cache_key)
+        if client is None:
+            client = boto3.client(
+                "s3",
+                endpoint_url=endpoint,
+                aws_access_key_id=access_key,
+                aws_secret_access_key=secret_key,
+                region_name=region,
+                config=Config(
+                    signature_version="s3v4",
+                    s3={"addressing_style": "path"},
+                    connect_timeout=connect_timeout,
+                    read_timeout=read_timeout,
+                ),
+            )
+            _S3_CLIENTS[cache_key] = client
+        return client
 
 
 
