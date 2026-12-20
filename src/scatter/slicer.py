@@ -16,7 +16,7 @@ def slice_video(video_path: str, chunk_sec: int, output_dir: str) -> list[str]:
     chunk_pattern = os.path.join(output_dir, "chunk_%03d.mp4")
 
     cmd = [
-        "ffmpeg", "-y", "-i", video_path,
+        "ffmpeg", "-y", "-protocol_whitelist", "file,pipe", "-i", video_path,
         "-f", "segment", "-segment_time", str(chunk_sec),
         "-c", "copy", "-reset_timestamps", "1",
         chunk_pattern,
