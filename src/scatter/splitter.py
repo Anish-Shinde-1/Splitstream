@@ -21,7 +21,7 @@ from src.core.storage import ensure_bucket_exists, upload_file, download_file, g
 from src.core.database import get_user_by_email, create_job, log_metadata
 from src.core.redis_state import init_job
 from src.intelligence.extractor import extract_video_metadata
-from src.intelligence.classifier import DecisionEngine
+from src.intelligence.classifier import DecisionEngine, normalize_chunk_sec
 from src.scatter.slicer import slice_video
 from src.scatter.dispatcher import upload_chunks_to_s3, dispatch_transcode_tasks
 
@@ -141,7 +141,7 @@ def _execute_scatter_pipeline(
     print(f"      - Workload Compute Score:{decision['compute_score']} / 10.0")
     print(f"      - Target Workload Queue: {decision['target_queue']}")
 
-    chunk_sec = int(custom_chunk_sec) if custom_chunk_sec else decision["recommended_chunk_sec"]
+    chunk_sec = normalize_chunk_sec(int(custom_chunk_sec) if custom_chunk_sec else decision["recommended_chunk_sec"])
     processing_mode = decision["processing_mode"]
     compute_score = decision["compute_score"]
     target_queue = decision.get("target_queue", PREMIUM_QUEUE if sla_tier == "premium" else FREE_QUEUE)
@@ -165,15 +165,26 @@ def _execute_scatter_pipeline(
     print(f" [OK] Logged Job '{job_id}' and feature vector to PostgreSQL.")
 
 
-    # 5. Dynamic Slicing & Task Dispatch
-    print(f"\n[Step 4/5] Dynamically slicing video into {chunk_sec}-second GOP chunks...")
+    # 4. Dynamic Slicing (or monolithic_direct bypass) & Task Dispatch
+    if processing_mode == "monolithic_direct":
+        print("\n[Step 4/5] monolithic_direct mode: bypassing slicing and dispatching 1 full chunk...")
+    else:
+        print(f"\n[Step 4/5] Dynamically slicing video into {chunk_sec}-second GOP chunks...")
     start_split = time.time()
 
     with tempfile.TemporaryDirectory() as tmp_chunks_dir:
-        chunk_files = slice_video(video_path, chunk_sec, tmp_chunks_dir)
-        split_duration = round(time.time() - start_split, 2)
-        total_chunks = len(chunk_files)
-        print(f" [OK] Sliced into {total_chunks} micro-chunks in {split_duration}s.")
+        if processing_mode == "monolithic_direct":
+            single_chunk_name = "chunk_000.mp4"
+            shutil.copyfile(video_path, os.path.join(tmp_chunks_dir, single_chunk_name))
+            chunk_files = [single_chunk_name]
+            split_duration = round(time.time() - start_split, 2)
+            total_chunks = 1
+            print(f" [OK] Prepared 1 monolithic chunk in {split_duration}s (slicing skipped).")
+        else:
+            chunk_files = slice_video(video_path, chunk_sec, tmp_chunks_dir)
+            split_duration = round(time.time() - start_split, 2)
+            total_chunks = len(chunk_files)
+            print(f" [OK] Sliced into {total_chunks} micro-chunks in {split_duration}s.")
 
         # Initialize In-Memory Redis Atomic Tracker
         init_job(job_id=job_id, total_chunks=total_chunks, recommended_chunk_sec=chunk_sec)

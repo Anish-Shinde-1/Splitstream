@@ -20,7 +20,7 @@ from src.core.config import DEFAULT_BUCKET
 from src.core.storage import download_file
 from src.core.database import get_user_by_email
 from src.intelligence.extractor import extract_video_metadata
-from src.intelligence.classifier import DecisionEngine
+from src.intelligence.classifier import DecisionEngine, normalize_chunk_sec
 
 router = APIRouter(prefix="/api/v1/media", tags=["Media Probing & Analysis"])
 
@@ -119,7 +119,7 @@ def analyze_video_and_generate_recommendations(video_path: str, user_email: str 
 
     # 6. Rationale synthesis
     proc_mode = decision["processing_mode"]
-    chunk_sec = decision["recommended_chunk_sec"]
+    chunk_sec = normalize_chunk_sec(decision["recommended_chunk_sec"])
     compute_score = decision["compute_score"]
     estimated_chunks = math.ceil(duration / chunk_sec) if chunk_sec > 0 else 1
 
