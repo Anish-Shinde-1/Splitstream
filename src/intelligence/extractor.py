@@ -30,6 +30,7 @@ def extract_video_metadata(video_path: str) -> dict:
 
     cmd = [
         "ffprobe",
+        "-protocol_whitelist", "file,pipe",
         "-v", "quiet",
         "-print_format", "json",
         "-show_format",
