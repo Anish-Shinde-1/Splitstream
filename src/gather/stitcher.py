@@ -81,9 +81,9 @@ def stitch_rendition(
     cmd = [
         "ffmpeg", "-y", "-protocol_whitelist", "file,pipe", "-f", "concat", "-safe", "0",
         "-i", list_file_path, "-c", "copy",
-        "-bsf:a", "aac_adtstoasc", tmp_output_mp4,
+        "-bsf:a", "aac_adtstoasc", "-movflags", "+faststart", tmp_output_mp4,
     ]
-    res_code = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    res_code = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
 
     if res_code.returncode == 0 and os.path.exists(tmp_output_mp4):
         s3_final_key = f"final/{job_id}/final_output_{resolution}.mp4"
@@ -95,6 +95,13 @@ def stitch_rendition(
 
         print(f" [OK] {resolution} rendition assembled -> s3://{bucket_name}/{s3_final_key}", flush=True)
         return True, segment_names
+
+    if res_code.returncode != 0:
+        err_tail = (getattr(res_code, "stderr", "") or "").strip()[-500:]
+        print(
+            f" [X] [{job_id}] FFmpeg stitch failed for {resolution} (rc={res_code.returncode}): {err_tail}",
+            flush=True,
+        )
 
     if incomplete_out is not None:
         incomplete_out.append(resolution)

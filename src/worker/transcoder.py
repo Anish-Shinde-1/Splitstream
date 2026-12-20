@@ -63,10 +63,9 @@ def build_abr_ffmpeg_command(
         maxrate, bufsize = _vbv_caps(label, cfg)
         cmd.extend([
             "-map", f"[v{i}]", "-map", "0:a?",
-            "-c:v", "libx264", "-preset", "fast", "-crf", str(cfg["crf"]),
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast", "-crf", str(cfg["crf"]),
             "-g", gop, "-keyint_min", gop, "-sc_threshold", "0",
             "-maxrate", maxrate, "-bufsize", bufsize,
-            "-video_track_timescale", "90000",
             "-c:a", "aac", "-ar", "48000",
             "-avoid_negative_ts", "make_zero",
             local_out,
