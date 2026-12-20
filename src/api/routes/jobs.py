@@ -330,29 +330,6 @@ def get_job_status(job_id: str):
     }
 
 
-def _parse_range_header(range_header: str, file_size: int):
-    """Parses standard (bytes=0-1024, bytes=1024-) and suffix (bytes=-500) HTTP byte ranges."""
-    if not range_header or file_size <= 0:
-        return None
-    header = range_header.strip()
-    suffix_match = re.match(r"^bytes=-(\d+)$", header)
-    if suffix_match:
-        suffix_len = int(suffix_match.group(1))
-        if suffix_len <= 0:
-            return None
-        start = max(0, file_size - suffix_len)
-        return start, file_size - 1
-    match = re.match(r"^bytes=(\d+)-(\d*)$", header)
-    if not match:
-        return None
-    start = int(match.group(1))
-    end = int(match.group(2)) if match.group(2) else file_size - 1
-    if start >= file_size or end < start:
-        return None
-    end = min(end, file_size - 1)
-    return start, end
-
-
 def _is_range_error(exc: Exception) -> bool:
     if isinstance(exc, ClientError):
         code = str(exc.response.get("Error", {}).get("Code", ""))
@@ -369,6 +346,9 @@ def _stream_s3_response(stream_info: dict, media_type: str, headers: dict, is_he
         headers["Content-Length"] = str(stream_info["content_length"])
     status_code = stream_info.get("status_code", 200)
     if is_head:
+        close_fn = stream_info.get("close")
+        if callable(close_fn):
+            close_fn()
         stream_gen = stream_info.get("stream")
         if stream_gen is not None and hasattr(stream_gen, "close"):
             stream_gen.close()
