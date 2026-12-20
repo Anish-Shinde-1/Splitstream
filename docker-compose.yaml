@@ -115,6 +115,36 @@ services:
       AWS_REGION: "us-east-1"
       S3_BUCKET: "splitstream"
 
+  # 3. On-Demand Remedial Failover Overflow Pool (Scaled on demand to drain free_queue during high Spot preemption)
+  worker-ondemand-overflow:
+    build:
+      context: .
+      dockerfile: src/deploy/Dockerfile.worker
+    restart: always
+    deploy:
+      replicas: 0
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      seaweedfs:
+        condition: service_started
+      redis:
+        condition: service_healthy
+    environment:
+      WORKER_POOL: "ondemand-overflow"
+      QUEUE_NAMES: "free_queue,premium_queue"
+      CHAOS_MODE: "false"
+      RABBITMQ_HOST: "rabbitmq"
+      RABBITMQ_USER: "myuser"
+      RABBITMQ_PASS: "mypass"
+      S3_ENDPOINT: "http://seaweedfs:8333"
+      REDIS_HOST: "redis"
+      REDIS_PORT: "6379"
+      AWS_ACCESS_KEY_ID: "anyadmin"
+      AWS_SECRET_ACCESS_KEY: "anyadmin"
+      AWS_REGION: "us-east-1"
+      S3_BUCKET: "splitstream"
+
 volumes:
   seaweedfs_data:
   redis_data:
