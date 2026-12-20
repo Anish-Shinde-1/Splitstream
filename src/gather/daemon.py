@@ -9,10 +9,11 @@ import os
 import sys
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from src.core.config import REDIS_HOST, REDIS_PORT, DEFAULT_BUCKET
 from src.core.redis_state import get_redis_client, get_all_chunk_timings, get_job_progress, mark_job_completed
-from src.core.database import complete_job_rollup, get_job_summary
+from src.core.database import complete_job_rollup, get_db_connection, get_job_summary
 from src.gather.stitcher import stitch_all_renditions
 from src.gather.hls import build_and_upload_hls_package
 from src.gather.profiler import record_job_profile
@@ -104,9 +105,78 @@ def reduce_job(job_id: str, bucket: str = DEFAULT_BUCKET) -> bool:
     return True
 
 
-def start_daemon():
+def mark_job_failed(job_id: str, error: str, redis_client=None):
+    """Marks a failed reduction in Redis and PostgreSQL."""
+    r = redis_client or get_redis_client()
+    r.hset(f"job:{job_id}", mapping={"status": "failed", "error": str(error)})
+    r.publish(
+        f"job_events:{job_id}",
+        json.dumps({"event": "job_failed", "job_id": job_id, "error": str(error)}),
+    )
+    conn = None
+    try:
+        conn = get_db_connection(retries=1, delay=0.1)
+        if conn:
+            with conn.cursor() as cur:
+                cur.execute("UPDATE video_jobs SET status = 'failed' WHERE job_id = %s;", (job_id,))
+                conn.commit()
+    except Exception as db_err:
+        print(f" [!] Error marking job '{job_id}' failed in PostgreSQL: {db_err}", flush=True)
+    finally:
+        if conn:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _run_reduce_with_lock(job_id: str, r, lock_key: str, bucket: str = DEFAULT_BUCKET) -> bool:
+    """Runs reduce_job(), marks failure when unsuccessful, and always releases the gather lock."""
+    try:
+        ok = reduce_job(job_id, bucket=bucket)
+        if not ok:
+            mark_job_failed(job_id, "Reduction incomplete: no complete renditions stitched.", redis_client=r)
+        return ok
+    except Exception as err:
+        print(f" [!] Error during reduce of {job_id}: {err}", flush=True)
+        try:
+            mark_job_failed(job_id, str(err), redis_client=r)
+        except Exception as mark_err:
+            print(f" [!] Error marking failed state for {job_id}: {mark_err}", flush=True)
+        return False
+    finally:
+        try:
+            r.delete(lock_key)
+        except Exception as unlock_err:
+            print(f" [!] Error releasing lock '{lock_key}': {unlock_err}", flush=True)
+
+
+def reconcile_stalled_jobs(r, executor, bucket: str = DEFAULT_BUCKET) -> list[str]:
+    """Scans Redis for jobs stuck in 'gathering' without an active lock and submits them for reduction."""
+    dispatched = []
+    for raw_key in r.scan_iter(match="job:*"):
+        key = raw_key.decode("utf-8") if isinstance(raw_key, bytes) else str(raw_key)
+        if key.count(":") != 1:
+            continue
+        raw_status = r.hget(key, "status")
+        status = raw_status.decode("utf-8") if isinstance(raw_status, bytes) else raw_status
+        if status != "gathering":
+            continue
+        job_id = key.split(":", 1)[1]
+        lock_key = f"gather_lock:{job_id}"
+        if r.exists(lock_key):
+            continue
+        if r.set(lock_key, "locked", nx=True, ex=600):
+            print(f" [RECONCILER] Picked up stalled gathering job '{job_id}'.", flush=True)
+            executor.submit(_run_reduce_with_lock, job_id, r, lock_key, bucket)
+            dispatched.append(job_id)
+    return dispatched
+
+
+def start_daemon(max_workers: int = 4, reconcile_interval_sec: float = 15.0, stop_event=None):
     """
     Background event loop subscribing to Redis Pub/Sub channels for job completion.
+    Dispatches reductions onto a bounded ThreadPoolExecutor and periodically reconciles stalled jobs.
     """
     print(f"==================================================", flush=True)
     print(f"  SPLITSTREAM EVENT-DRIVEN GATHER DAEMON ONLINE   ", flush=True)
@@ -116,34 +186,35 @@ def start_daemon():
     r = get_redis_client()
     pubsub = r.pubsub()
     pubsub.psubscribe("job_events:*")
+    last_reconcile = time.monotonic()
 
     print(f" [*] Subscribed to 'job_events:*'. Listening for 100% completion events...\n", flush=True)
 
-    for message in pubsub.listen():
-        if message["type"] != "pmessage":
-            continue
-
-        try:
-            payload = json.loads(message["data"])
-        except Exception:
-            continue
-
-        job_id = payload.get("job_id")
-        is_complete = payload.get("is_complete", False)
-        progress = payload.get("progress_percent", 0.0)
-
-        if not job_id:
-            continue
-
-        if is_complete:
-            lock_key = f"gather_lock:{job_id}"
-            acquired = r.set(lock_key, "locked", nx=True, ex=600)
-            if acquired:
-                print(f"\n [EVENT] Received 100% completion event for job '{job_id}'! Triggering Gather...", flush=True)
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        while stop_event is None or not stop_event.is_set():
+            message = pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)
+            if message and message.get("type") == "pmessage":
                 try:
-                    reduce_job(job_id)
-                except Exception as err:
-                    print(f" [!] Error during reduce of {job_id}: {err}", flush=True)
+                    payload = json.loads(message["data"])
+                except Exception:
+                    payload = {}
+
+                job_id = payload.get("job_id")
+                is_complete = payload.get("is_complete", False)
+
+                if job_id and is_complete:
+                    lock_key = f"gather_lock:{job_id}"
+                    acquired = r.set(lock_key, "locked", nx=True, ex=600)
+                    if acquired:
+                        print(f"\n [EVENT] Received 100% completion event for job '{job_id}'! Triggering Gather...", flush=True)
+                        executor.submit(_run_reduce_with_lock, job_id, r, lock_key)
+
+            if (time.monotonic() - last_reconcile) >= reconcile_interval_sec:
+                try:
+                    reconcile_stalled_jobs(r, executor)
+                except Exception as rec_err:
+                    print(f" [!] Error during stalled-job reconciliation: {rec_err}", flush=True)
+                last_reconcile = time.monotonic()
 
 
 if __name__ == "__main__":
