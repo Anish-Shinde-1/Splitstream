@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS video_jobs (
 -- 3. Video Metadata Table (Features & ML Inference Decisions)
 CREATE TABLE IF NOT EXISTS video_metadata (
     metadata_id SERIAL PRIMARY KEY,
-    job_id VARCHAR(100) REFERENCES video_jobs(job_id) ON DELETE CASCADE,
+    job_id VARCHAR(100) UNIQUE NOT NULL REFERENCES video_jobs(job_id) ON DELETE CASCADE,
     duration FLOAT NOT NULL,
     bitrate BIGINT NOT NULL,
     codec VARCHAR(50) NOT NULL,
