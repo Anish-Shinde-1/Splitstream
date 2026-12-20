@@ -5,10 +5,24 @@
 import { JOB_STATUS_POLL_MS, formatProcessingMode } from "./config.js";
 import { clearActiveJobTimers } from "./state.js";
 import { fetchJobStatus } from "./api.js";
+import { parseChunkIndex } from "./contracts.js";
 
 function parsePositiveInt(val) {
   const n = Number(val);
   return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+function safeParseTiming(timing) {
+  if (timing && typeof timing === "object") return timing;
+  if (typeof timing === "string") {
+    try {
+      const parsed = JSON.parse(timing);
+      if (parsed && typeof parsed === "object") return parsed;
+    } catch (_) {
+      return {};
+    }
+  }
+  return {};
 }
 
 export function createJobTracker({ el, state, logger, playerController, onLoadingChange }) {
@@ -134,6 +148,9 @@ export function createJobTracker({ el, state, logger, playerController, onLoadin
           processingMode: p.processing_mode,
           chunkSec: p.recommended_chunk_sec,
         });
+        if (Array.isArray(p.target_resolutions) && p.target_resolutions.length > 0) {
+          state.activeJobResolutions = p.target_resolutions;
+        }
         const snapTotal = parsePositiveInt(p.total_chunks);
         if (snapTotal && state.totalChunks !== snapTotal) {
           state.totalChunks = snapTotal;
@@ -143,14 +160,25 @@ export function createJobTracker({ el, state, logger, playerController, onLoadin
           state.completedChunks = parseInt(p.completed_chunks, 10) || 0;
         }
         updateOverallProgress(p.progress_percent || 0);
+        if (p.status === "failed") {
+          handleJobFailed(p.error);
+          return;
+        }
+        if (p.status === "gathering") {
+          el.jobStatusText.textContent = "Gather Daemon stitching MP4 renditions & HLS playlists...";
+        }
       }
-      if (data.timings) {
-        Object.entries(data.timings).forEach(([idx, t]) => {
-          markChunkComplete(parseInt(idx, 10), t.worker || "worker", t.duration || 0);
+      if (data.timings && typeof data.timings === "object") {
+        Object.entries(data.timings).forEach(([rawKey, timing]) => {
+          const chunkIdx = parseChunkIndex(rawKey);
+          if (chunkIdx === null) return;
+          const parsedTiming = safeParseTiming(timing);
+          markChunkComplete(chunkIdx, parsedTiming.worker || "worker", parsedTiming.duration ?? 0);
         });
       }
     } else if (event === "chunk_started") {
-      markChunkEncoding(chunk_index, worker_id);
+      const idx = parseChunkIndex(chunk_index);
+      if (idx !== null) markChunkEncoding(idx, worker_id);
     } else if (
       event === "chunk_completed" ||
       (chunk_index !== undefined && data.completed_chunks !== undefined && event !== "job_completed")
@@ -167,17 +195,23 @@ export function createJobTracker({ el, state, logger, playerController, onLoadin
             ? Math.round((state.completedChunks / state.totalChunks) * 100)
             : 0;
       updateOverallProgress(pct);
-      markChunkComplete(chunk_index, worker_id, data.duration || 0, data.is_redelivered);
-      logger.logMessage(
-        "CHUNK",
-        `Chunk #${chunk_index} encoded by ${worker_id || "worker"} (Progress: ${pct}%)`
-      );
+      const idx = parseChunkIndex(chunk_index);
+      if (idx !== null) {
+        markChunkComplete(idx, worker_id, data.duration ?? 0, data.is_redelivered);
+        logger.logMessage(
+          "CHUNK",
+          `Chunk #${idx} encoded by ${worker_id || "worker"} (Progress: ${pct}%)`
+        );
+      }
     } else if (event === "chunk_preempted" || data.status === "preempted") {
-      markChunkPreempted(chunk_index);
-      logger.logMessage(
-        "CHAOS",
-        `[!] SPOT PREEMPTION: Worker ${worker_id} evicted on Chunk #${chunk_index}! Task returned to pool.`
-      );
+      const idx = parseChunkIndex(chunk_index);
+      if (idx !== null) {
+        markChunkPreempted(idx);
+        logger.logMessage(
+          "CHAOS",
+          `[!] SPOT PREEMPTION: Worker ${worker_id} evicted on Chunk #${idx}! Task returned to pool.`
+        );
+      }
     } else if (event === "job_failed") {
       handleJobFailed(data.error);
     } else if (event === "job_completed" || is_complete) {

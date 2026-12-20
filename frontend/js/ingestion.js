@@ -9,6 +9,7 @@ import {
   uploadMultipartFallback,
   uploadToS3Direct,
 } from "./api.js";
+import { parseS3RawKey } from "./contracts.js";
 
 export function createIngestionController({ el, state, logger, probeController, jobTracker }) {
   function setButtonLoading(loading) {
@@ -46,19 +47,23 @@ export function createIngestionController({ el, state, logger, probeController, 
   }
 
   async function launchS3KeyJob(s3Key) {
-    const jobId = `job_${Math.floor(Date.now() / 1000)}_${Math.random().toString(16).slice(2, 10)}`;
+    const parsed = parseS3RawKey(s3Key);
+    if (!parsed.valid) {
+      throw new Error(parsed.error);
+    }
+
     const customizations = probeController.getCustomizationPayload();
     logger.logMessage(
       "DISPATCH",
-      `Triggering Scatter on S3 key '${s3Key}' for ${customizations.user_email}...`
+      `Triggering Scatter on S3 key '${parsed.s3Key}' (job_id: ${parsed.jobId}) for ${customizations.user_email}...`
     );
 
     const data = await triggerS3Job({
-      job_id: jobId,
-      s3_key: s3Key,
+      job_id: parsed.jobId,
+      s3_key: parsed.s3Key,
       ...customizations,
     });
-    jobTracker.bindActiveJob(jobId, data.sla_tier || state.slaTier, {
+    jobTracker.bindActiveJob(data.job_id || parsed.jobId, data.sla_tier || state.slaTier, {
       targetResolutions: customizations.target_resolutions,
       chunkSec: customizations.custom_chunk_sec,
     });
@@ -135,12 +140,13 @@ export function createIngestionController({ el, state, logger, probeController, 
         await launchSampleBenchmark();
       } else if (state.activeTab === "s3Tab") {
         const s3Key = el.s3KeyInput.value.trim();
-        if (!s3Key) {
-          alert("Please enter a valid S3 object key.");
+        const parsed = parseS3RawKey(s3Key);
+        if (!parsed.valid) {
+          alert(parsed.error);
           setButtonLoading(false);
           return;
         }
-        await launchS3KeyJob(s3Key);
+        await launchS3KeyJob(parsed.s3Key);
       } else {
         if (!state.selectedFile) {
           alert("Please select or drop a video file first.");
@@ -174,8 +180,8 @@ export function createIngestionController({ el, state, logger, probeController, 
         if (pane === "sampleTab") {
           probeController.probeMedia({ sample: true });
         } else if (pane === "s3Tab") {
-          const s3Key = el.s3KeyInput.value.trim();
-          if (s3Key) probeController.probeMedia({ s3_key: s3Key });
+          const parsed = parseS3RawKey(el.s3KeyInput.value);
+          if (parsed.valid) probeController.probeMedia({ s3_key: parsed.s3Key });
         } else if (pane === "uploadTab" && state.selectedFile) {
           probeController.probeMedia({ file: state.selectedFile });
         }

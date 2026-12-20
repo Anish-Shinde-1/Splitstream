@@ -156,11 +156,14 @@
             <label for="s3KeyInput" class="s3-input-label">S3 Object Key in bucket <code>splitstream</code>:</label>
             <div class="s3-input-row">
               <input type="text" id="s3KeyInput" class="s3-text-input"
-                placeholder="raw/job_1791407859_198ed0d9/original_input.mp4" value="storage/raw/input.mp4">
+                placeholder="raw/job_1791407859_198ed0d9/original_input.mp4" value="">
               <button type="button" class="neo-btn-sm" id="btnProbeS3Key">
                 <span>🔍 Inspect & Probe</span>
               </button>
             </div>
+            <p class="dropzone-secondary" id="s3KeyHint">
+              Format: <code>raw/job_&lt;timestamp&gt;_&lt;hex&gt;/&lt;filename&gt;</code> — matching <code>job_id</code> is extracted automatically.
+            </p>
           </div>
         </div>
 

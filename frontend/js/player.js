@@ -2,7 +2,8 @@
  * Video.js Adaptive Bitrate (ABR) HLS Player & Deliverables Controller.
  */
 
-import { API_PATHS, DEFAULT_RESOLUTIONS } from "./config.js";
+import { normalizeFinalRenditions, resolveHlsMasterUrl } from "./contracts.js";
+import { escapeHtml } from "./logger.js";
 
 export function createPlayerController({ el, state, logger }) {
   function ensurePlayerInitialized() {
@@ -43,10 +44,11 @@ export function createPlayerController({ el, state, logger }) {
     el.playerCard.classList.remove("hidden");
     const player = ensurePlayerInitialized();
 
-    const availableRenditions =
-      data.final_renditions && data.final_renditions.length > 0
-        ? data.final_renditions
-        : DEFAULT_RESOLUTIONS;
+    const availableRenditions = normalizeFinalRenditions(
+      data?.final_renditions,
+      state.jobId,
+      state.activeJobResolutions || undefined
+    );
 
     el.streamSourceGroup.innerHTML = `
       <span class="source-group-label">PREVIEW STREAM:</span>
@@ -55,17 +57,18 @@ export function createPlayerController({ el, state, logger }) {
       </button>
     `;
 
-    availableRenditions.forEach((res) => {
+    availableRenditions.forEach((rendition) => {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "stream-source-btn";
       btn.setAttribute("data-source", "mp4");
-      btn.setAttribute("data-res", res);
-      btn.textContent = `${res} MP4`;
+      btn.setAttribute("data-res", rendition.resolution);
+      btn.setAttribute("data-url", rendition.url);
+      btn.textContent = `${rendition.resolution} MP4`;
       el.streamSourceGroup.appendChild(btn);
     });
 
-    const hlsUrl = API_PATHS.jobHlsMaster(state.jobId);
+    const hlsUrl = resolveHlsMasterUrl(data, state.jobId);
     const streamButtons = el.streamSourceGroup.querySelectorAll(".stream-source-btn");
     streamButtons.forEach((btn) => {
       btn.onclick = () => {
@@ -73,6 +76,7 @@ export function createPlayerController({ el, state, logger }) {
         btn.classList.add("active");
         const srcType = btn.getAttribute("data-source");
         const res = btn.getAttribute("data-res");
+        const mp4Url = btn.getAttribute("data-url");
 
         if (!player) return;
 
@@ -83,10 +87,10 @@ export function createPlayerController({ el, state, logger }) {
             type: "application/x-mpegURL",
           });
           player.load();
-        } else if (srcType === "mp4" && res) {
+        } else if (srcType === "mp4" && res && mp4Url) {
           logger.logMessage("STREAM", `Loading ${res} Monolithic MP4 Preview...`);
           player.src({
-            src: API_PATHS.jobFinalMp4(state.jobId, res),
+            src: mp4Url,
             type: "video/mp4",
           });
           player.load();
@@ -104,12 +108,12 @@ export function createPlayerController({ el, state, logger }) {
     }
 
     el.downloadRenditionGroup.innerHTML = "";
-    availableRenditions.forEach((res) => {
+    availableRenditions.forEach((rendition) => {
       const a = document.createElement("a");
       a.className = "download-btn";
-      a.href = API_PATHS.jobFinalMp4(state.jobId, res);
-      a.download = `final_output_${res}.mp4`;
-      a.innerHTML = `<span>⬇ Save</span> <span>${res} MP4</span>`;
+      a.href = rendition.url;
+      a.download = rendition.filename;
+      a.innerHTML = `<span>⬇ Save</span> <span>${escapeHtml(rendition.resolution)} MP4</span>`;
       el.downloadRenditionGroup.appendChild(a);
     });
 

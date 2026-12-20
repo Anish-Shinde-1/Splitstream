@@ -4,6 +4,7 @@
 
 import { DEFAULT_RESOLUTIONS, RESOLUTION_PRESETS } from "./config.js";
 import { probeMediaAsset, probeMediaUpload } from "./api.js";
+import { parseS3RawKey } from "./contracts.js";
 import { escapeHtml } from "./logger.js";
 
 export function createProbeController({ el, state, logger }) {
@@ -192,11 +193,11 @@ export function createProbeController({ el, state, logger }) {
 
     if (el.btnProbeS3Key) {
       el.btnProbeS3Key.addEventListener("click", () => {
-        const key = el.s3KeyInput.value.trim();
-        if (key) {
-          probeMedia({ s3_key: key });
+        const parsed = parseS3RawKey(el.s3KeyInput.value);
+        if (parsed.valid) {
+          probeMedia({ s3_key: parsed.s3Key });
         } else {
-          alert("Please specify an S3 object key to probe.");
+          alert(parsed.error);
         }
       });
     }
