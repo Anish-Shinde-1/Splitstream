@@ -56,13 +56,21 @@ def get_db_connection(retries=5, delay=2):
     return pool.getconn() if pool else None
 
 
-def _release_db_connection(conn):
+def release_db_connection(conn):
+    """Returns a borrowed PostgreSQL connection to the pool (evicting closed sockets)."""
     if conn is None:
         return
     if _DB_POOL is not None:
-        _DB_POOL.putconn(conn)
+        is_closed = isinstance(getattr(conn, "closed", 0), int) and conn.closed != 0
+        if is_closed:
+            _DB_POOL.putconn(conn, close=True)
+        else:
+            _DB_POOL.putconn(conn)
     else:
         conn.close()
+
+
+_release_db_connection = release_db_connection
 
 
 @contextmanager
@@ -71,8 +79,17 @@ def db_connection(retries=5, delay=2):
     conn = get_db_connection(retries=retries, delay=delay)
     try:
         yield conn
+    except Exception:
+        if conn is not None:
+            is_closed = isinstance(getattr(conn, "closed", 0), int) and conn.closed != 0
+            if not is_closed:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+        raise
     finally:
-        _release_db_connection(conn)
+        release_db_connection(conn)
 
 
 def get_user_by_email(email: str) -> dict:

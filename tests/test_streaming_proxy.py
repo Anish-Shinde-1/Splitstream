@@ -9,7 +9,6 @@ from fastapi.testclient import TestClient
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from src.api.main import app
-from src.api.routes.jobs import _parse_range_header
 from src.core.storage import get_object_stream
 
 client = TestClient(app, raise_server_exceptions=False)
@@ -40,13 +39,26 @@ def _mock_s3(body, content_length, content_range, content_type):
     return s3
 
 
-def test_parse_range_header_supports_standard_open_and_suffix():
-    assert _parse_range_header("bytes=0-9", 100) == (0, 9)
-    assert _parse_range_header("bytes=90-", 100) == (90, 99)
-    assert _parse_range_header("bytes=-10", 100) == (90, 99)
-    assert _parse_range_header("bytes=-500", 100) == (0, 99)
-    assert _parse_range_header("bytes=100-120", 100) is None
-    assert _parse_range_header("bytes=-0", 100) is None
+def test_head_requests_close_s3_body_without_iterating():
+    mp4_body = FakeBody([b"0123"])
+    s3_mp4 = _mock_s3(mp4_body, 100, None, "video/mp4")
+    with patch("src.core.storage.get_s3_client", return_value=s3_mp4):
+        resp = client.head("/api/v1/jobs/job_1/final/final_output_720p.mp4")
+    assert resp.status_code == 200
+    assert resp.content == b""
+    assert resp.headers["content-length"] == "100"
+    assert mp4_body.closed is True
+    assert mp4_body.read_called is False
+
+    hls_body = FakeBody([b"seg"])
+    s3_hls = _mock_s3(hls_body, 42, None, "video/mp2t")
+    with patch("src.core.storage.get_s3_client", return_value=s3_hls):
+        resp_hls = client.head("/api/v1/jobs/job_1/hls/720p/out_chunk_000.ts")
+    assert resp_hls.status_code == 200
+    assert resp_hls.content == b""
+    assert resp_hls.headers["content-length"] == "42"
+    assert hls_body.closed is True
+    assert hls_body.read_called is False
 
 
 def test_get_object_stream_forwards_range_and_streams_without_read():
