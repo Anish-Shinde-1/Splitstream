@@ -92,3 +92,33 @@ def test_reduce_job_handles_none_bits_per_pixel_frame_without_crashing():
 
 def test_get_system_telemetry_is_sync_def():
     assert not inspect.iscoroutinefunction(get_system_telemetry)
+
+
+def test_telemetry_caches_snapshot_and_uses_spot_only_preemption_rate():
+    import src.api.routes.telemetry as telemetry_mod
+
+    telemetry_mod.invalidate_telemetry_cache()
+    try:
+        fake_r = FakeRedis()
+        fake_r.ping = lambda: True
+        fake_r.info = lambda section=None: {"used_memory_human": "1M", "connected_clients": 2}
+        fake_r.hset("system:chaos", "total_preemptions", 4)
+        fake_r.hset("system:stats", "spot_processed_chunks", 8)
+        fake_r.hset("system:stats", "total_processed_chunks", 1000)
+
+        with patch.object(telemetry_mod, "get_rabbitmq_connection", return_value=MagicMock()) as mock_rmq, \
+             patch.object(telemetry_mod, "get_queue_depth", return_value=0), \
+             patch.object(telemetry_mod, "get_redis_client", return_value=fake_r), \
+             patch.object(telemetry_mod, "get_expected_chunk_duration", return_value=10.0), \
+             patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="")) as mock_docker:
+            first = telemetry_mod.get_system_telemetry()
+            second = telemetry_mod.get_system_telemetry()
+
+        assert first == second
+        assert first["provisioning"]["empirical_preemption_rate"] == 0.5
+        assert first["provisioning"]["active_spot_workers"] == 0
+        assert first["provisioning"]["active_ondemand_workers"] == 0
+        mock_rmq.assert_called_once()
+        mock_docker.assert_called_once()
+    finally:
+        telemetry_mod.invalidate_telemetry_cache()
