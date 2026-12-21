@@ -63,6 +63,10 @@ Thumbs.db
 # 6. Internal Engineering Plans & Working Milestone Reports / Excluded Drafts
 plans/
 docs/milestones/
+.archive/milestones/
+Academic_Audit_*.md
+Architectural_Review_*.md
+Technical_Audit_*.md
 docs/snapshots/splitstream_technical_audit.md
 docs/synopsis/markdown-to-word-default-times-12pt.docx
 docs/synopsis/smaller-markdown-to-word-default-default-12pt.docx
@@ -72,7 +76,7 @@ docs/synopsis/SYNOPSIS.docx
 
 # 7. Research Papers & Binary Office Documents
 # Exclude copyrighted PDFs and binary slide/document exports from Git
-research papers/*.pdf
+*.pdf
 *.docx
 *.pptx
 
