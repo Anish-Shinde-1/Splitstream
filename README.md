@@ -40,7 +40,7 @@ One unified view of how a video currently moves through SplitStream from upload 
 flowchart LR
     subgraph Ingest["1. Ingest & Scatter"]
         UI["Web UI / REST / CLI"] --> GW["FastAPI Gateway (run_server.py)"]
-        GW --> Probe["ffprobe + Keyframe Slicer"]
+        GW --> SCAT["Scatter (ffprobe + Decision Engine + Keyframe Slicer)"]
     end
 
     subgraph Queues["2. SLA Routing (RabbitMQ)"]
@@ -50,18 +50,19 @@ flowchart LR
         DLQ[("transcode_dlq")]
         EX -->|transcode.premium| PQ
         EX -->|transcode.free| FQ
-        EX -.->|rejected / failed| DLQ
+        PQ & FQ -.->|rejected via video_dlx| DLQ
     end
 
     subgraph Workers["3. Stateless FFmpeg Workers"]
         WOD["worker-ondemand (No Chaos)"]
         WSP["worker-spot (Chaos Preemption)"]
+        WOV["worker-ondemand-overflow (Failover, 0..4)"]
     end
 
     subgraph State["4. Storage & State"]
         S3[("SeaweedFS S3 (raw / processed / final / hls)")]
-        RED[("Redis 7 (Idempotent Set + Pub/Sub)")]
-        PG[("PostgreSQL 16 (Jobs, Chunks, Profiles)")]
+        RED[("Redis 7 (Atomic Lua Set + Pub/Sub)")]
+        PG[("PostgreSQL 16 (Users, Jobs, Chunks, Profiles)")]
     end
 
     subgraph Reduce["5. Gather & Packaging"]
@@ -70,27 +71,33 @@ flowchart LR
 
     PROV["Autoscaler / Provisioner (Experimental)"]
 
-    Probe -->|upload chunks| S3
-    Probe -->|publish chunk tasks| EX
-    Probe -->|log job & metadata| PG
-    Probe -->|init job state| RED
+    UI -.->|presigned PUT| S3
+    GW <-->|auth / tier| PG
+    S3 -.->|proxy MP4 & HLS| GW
 
-    PQ --> WOD
-    FQ --> WSP
+    SCAT -->|upload raw chunks| S3
+    SCAT -->|publish chunk tasks| EX
+    SCAT <-->|verify tier / log job| PG
+    SCAT -->|init job state| RED
+
+    PQ <-->|task / ack + AMQP heartbeat| WOD
+    FQ <-->|task / ack + AMQP heartbeat| WSP
+    FQ <-->|failover task / ack + heartbeat| WOV
     WSP -.->|preempt nack / exit| FQ
 
-    WOD & WSP -->|pull chunk / push .ts| S3
-    WOD & WSP -->|SADD chunk + heartbeat| RED
+    WOD & WSP & WOV -->|pull chunk / push .ts| S3
+    WOD & WSP & WOV -->|Lua SADD / job_failed| RED
 
     RED -->|100% complete event| GATH
-    RED -.->|live progress| GW
+    RED -.->|live events| GW
     GATH -->|pull .ts / push MP4 & HLS| S3
     GATH -->|batch rollup & profile| PG
     GATH -->|job_completed| RED
     GW -.->|WebSocket + HLS playback| UI
 
     PROV -.->|polls queues| PQ & FQ
-    PROV -.->|scales workers| Workers
+    PROV -.->|reads preemption & profile| RED & PG
+    PROV -.->|scales spot & overflow| WSP & WOV
 ```
 
 <details>
@@ -110,25 +117,25 @@ flowchart LR
 
 These subsystems are implemented and verified in `main`:
 
-- **Scatter-Gather Media Pipeline:** `ffprobe` metadata extraction, keyframe-based FFmpeg segmentation (`-c copy -f segment`), S3 chunk staging (`raw/`, `processed/`, `final/`, `hls/`), and ABR transcoding up to 5 tiers (`1080p`, `720p`, `480p`, `240p`, `180p`) with automatic upscaling prevention during media probing.
-- **Dual-Tier RabbitMQ Topology:** Direct exchange (`video_transcode_exchange`) isolating PostgreSQL-verified `premium` jobs (`premium_queue` → `worker-ondemand`) from `free` jobs (`free_queue` → `worker-spot` with configurable chaos preemption), backed by a dead-letter exchange (`video_dlx` → `transcode_dlq`).
-- **Worker Reliability & Heartbeats:** Single-prefetch workers pump AMQP heartbeats on a background thread during long FFmpeg runs (preventing broker disconnects) and `basic_ack` only after Redis state commits succeed.
-- **Idempotent Redis Accounting:** Tracks finished chunk indices in a Redis Set (`SADD`) rather than a raw counter so redelivered chunks never trigger premature completion, applies 24h TTLs to job timing/set keys, and fans out live chunk events over Pub/Sub to WebSockets (`/ws/jobs/{job_id}`).
-- **Verified Stitching & HLS Packaging:** The Gather daemon verifies contiguous chunk completeness (`0..N-1`) across all target renditions before concatenating `.ts` segments into fast-start MP4s (`-c copy -bsf:a aac_adtstoasc -movflags +faststart`), streams local copies with `shutil.copyfile`, and builds RFC 8216 multi-variant HLS (`master.m3u8` + per-tier playlists).
-- **Consolidated PostgreSQL Rollups & Real Cost Telemetry:** Writes job completion, chunk timings, and `transcode_profiles` updates using real job metadata (`resolution`, `codec`, `BPPF`). Cluster telemetry (`/api/v1/system/telemetry`) computes Spot vs. On-Demand cost savings strictly from recorded compute-seconds in Redis.
-- **Web Dashboard & Hardened API:** Zero-dependency HTML/CSS/JS studio (`frontend/`) served by FastAPI (`run_server.py`) with presigned S3 upload, sample benchmark runner, live telemetry pills, and Video.js HLS playback. Route hardening restricts `/api/v1/media/probe` local paths to `storage/raw/`, validates `job_id`/`s3_key` prefixes on `/trigger-s3`, and gates `/api/v1/auth/tier` behind `X-Admin-Key` (unless `DEMO_MODE=true`).
-- **Offline Unit Test Suite & CI:** GitHub Actions runs an offline `pytest` suite on every PR covering Redis idempotency/TTLs, worker acks & heartbeats, contiguous stitch verification, route security, DB summaries, media probing, and cost telemetry.
+- **Scatter-Gather Media Pipeline:** `ffprobe` metadata extraction, keyframe-based FFmpeg segmentation (`-c copy -f segment` with stream mapping and numeric sorting, plus `monolithic_direct` bypass), S3 chunk staging (`raw/`, `processed/`, `final/`, `hls/`), and single-decode multi-output ABR transcoding up to 5 tiers (`1080p`, `720p`, `480p`, `240p`, `180p`) in browser-compatible `yuv420p` with source FPS preservation and automatic upscaling prevention.
+- **Dual-Tier RabbitMQ Topology:** Direct exchange (`video_transcode_exchange`) isolating PostgreSQL-verified `premium` jobs (`premium_queue` → `worker-ondemand`) from `free` jobs (`free_queue` → `worker-spot` with configurable chaos preemption and an optional `worker-ondemand-overflow` failover pool), backed by a dead-letter exchange (`video_dlx` → `transcode_dlq`).
+- **Worker Reliability & Heartbeats:** Single-prefetch workers pump AMQP heartbeats on the connection thread while FFmpeg runs in a background thread (preventing broker disconnects), `basic_ack` only after Redis state commits succeed, and publish `job_failed` before rejecting permanent failures to `transcode_dlq`.
+- **Idempotent Redis Accounting:** Records finished chunk indices, Spot/On-Demand counters, and completion triggers atomically via a Redis Lua script (`SADD` + `HSETNX` + `EXPIRE`), preventing race conditions or double-counting on redelivery, and fans out live chunk events over Pub/Sub to WebSockets (`/ws/jobs/{job_id}`).
+- **Verified Stitching & HLS Packaging:** The Gather daemon acquires a token-guarded lock, verifies contiguous chunk completeness (`0..N-1`) across every requested rendition before concatenating `.ts` segments into fast-start MP4s (`-c copy -bsf:a aac_adtstoasc -movflags +faststart`), streams S3 byte-range playback and MP4 fallbacks, and builds RFC 8216 multi-variant HLS (`master.m3u8` + per-tier playlists) using real job `chunk_sec` and `fps`.
+- **Consolidated PostgreSQL Rollups & Real Cost Telemetry:** Uses a semaphore-bounded `ThreadedConnectionPool` to write end-to-end makespan, chunk timings, and `transcode_profiles` updates with real job metadata (`resolution`, `codec`, `BPPF`). Cluster telemetry (`/api/v1/system/telemetry`) caches Docker/RabbitMQ snapshots, tracks Spot-only preemption rate, and computes Spot vs. On-Demand cost savings strictly from recorded compute-seconds in Redis.
+- **Web Dashboard & Hardened API:** Zero-dependency native ES-module studio (`frontend/js/`) served by FastAPI (`run_server.py`) with presigned S3 upload, sample benchmark runner, live telemetry pills, and Video.js HLS playback. Route hardening restricts `/api/v1/media/probe` local paths to `storage/raw/`, validates `job_id`/`s3_key` prefixes on `/trigger-s3`, and gates `/api/v1/auth/tier` behind `X-Admin-Key` (unless `DEMO_MODE=true`).
+- **Offline Unit Test Suite & CI:** GitHub Actions runs an offline `pytest` suite on every PR covering Redis Lua atomicity/TTLs, worker acks/heartbeats/DLQ failures, FFmpeg & HLS contracts, contiguous stitch verification, provisioner guards, route security, DB pooling/summaries, frontend contracts, and cost telemetry.
 
 ---
 
 ## Roadmap
 
-Core areas currently under active engineering and academic refinement (see [GitHub Issues](https://github.com/Anish-Shinde-1/Splitstream/issues) for live status):
+Core areas currently under active academic and engineering refinement (see [GitHub Issues](https://github.com/Anish-Shinde-1/Splitstream/issues) for live status):
 
-- **Autoscaling & Spot Failover:** Hardening empirical preemption tracking, failover worker routing, and queue-driven scaling.
-- **Encoding & Streaming Efficiency:** Upgrading to single-decode multi-output FFmpeg pipelines, streaming S3 byte-range playback, non-blocking gateway I/O, and pooled DB/S3 clients.
-- **Complexity & Queueing Models:** Replacing the initial synthetic-data decision model with measured spatiotemporal video complexity, analytical chunk sizing, and $M/G/N$ queueing math (COVT — Wei et al., *IEEE TCSVT* 2017).
-- **Fault Injection & Benchmarks:** Expanding Spot chaos testing to mid-encode interruptions and reproducible multi-worker benchmarks.
+- **Complexity & Chunk Sizing (#18):** Replacing the synthetic-data `BPPF` Random Forest with deterministic spatiotemporal video complexity (`SI`/`TI` or packet-variance) and analytical Young–Daly chunk sizing.
+- **Queueing & Autoscaling Math (#19):** Upgrading the provisioner latency model from a deterministic heuristic to $M/G/N$ queueing math (COVT — Wei et al., *IEEE TCSVT* 2017) with Spot preemption repeat-work recovery.
+- **Mid-Encode Chaos & Verification (#20):** Expanding Spot chaos injection to mid-encode interruptions and adding `ffprobe` frame-count + CPU-pinning verification for reproducible benchmarks.
+- **Docs & Repo Hygiene (#21, #22):** Aligning research literature notes/citations with the Python MVP and removing duplicate/untracked artifacts.
 
 ---
 
